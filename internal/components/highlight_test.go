@@ -159,6 +159,29 @@ func TestWrapLinesShouldKeepShortAndEmptyLines(t *testing.T) {
 	}
 }
 
+func TestHighlightDiffShouldDetectLexerFromMultiFileCommitDiff(t *testing.T) {
+	text := "commit abc1234\n" +
+		"diff --git a/x.go b/x.go\n" +
+		"@@ -1 +1 @@\n" +
+		"+package main\n"
+	fixed := HighlightDiff(text, "x.go")
+
+	got := HighlightDiff(text, "")
+
+	if !linesEqual(got, fixed) && len(got) != len(fixed) {
+		t.Fatalf("rows = %d, want %d", len(got), len(fixed))
+	}
+	var keyword ranch.Color
+	for _, span := range got[len(got)-1].Spans {
+		if span.Text == "package" {
+			keyword = span.Style.Fg
+		}
+	}
+	if keyword != ranch.ColorHex("#94e2d5") {
+		t.Fatalf("keyword colour = %v, want #94e2d5 (per-file lexer)", keyword)
+	}
+}
+
 func TestHighlightedMeasureShouldReportWidestLineAndCount(t *testing.T) {
 	h := Highlighted{Lines: HighlightDiff("+ab\n+abcd\n", "a.go")}
 

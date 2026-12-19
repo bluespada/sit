@@ -91,18 +91,43 @@ func HighlightDiff(text, filename string) []DiffLine {
 	}
 	text = strings.ReplaceAll(text, "\t", "    ")
 	text = strings.TrimSuffix(text, "\n")
+	fixed := lexerFor(filename)
+	style := styles.Get(chromaTheme)
+	raw := strings.Split(text, "\n")
+	lines := make([]DiffLine, 0, len(raw))
+	lexer := fixed
+	for _, line := range raw {
+		if fixed == nil && strings.HasPrefix(line, "diff --git ") {
+			lexer = lexerFor(diffPath(line))
+		}
+		if lexer == nil {
+			lexer = lexers.Fallback
+		}
+		lines = append(lines, highlightLine(lexer, style, line))
+		if fixed == nil && lexer == lexers.Fallback {
+			lexer = nil
+		}
+	}
+	return lines
+}
+
+func lexerFor(filename string) chroma.Lexer {
+	if filename == "" {
+		return nil
+	}
 	lexer := lexers.Match(filename)
 	if lexer == nil {
 		lexer = lexers.Fallback
 	}
-	lexer = chroma.Coalesce(lexer)
-	style := styles.Get(chromaTheme)
-	raw := strings.Split(text, "\n")
-	lines := make([]DiffLine, 0, len(raw))
-	for _, line := range raw {
-		lines = append(lines, highlightLine(lexer, style, line))
+	return chroma.Coalesce(lexer)
+}
+
+func diffPath(line string) string {
+	i := strings.LastIndex(line, " b/")
+	if i < 0 {
+		return ""
 	}
-	return lines
+	return strings.TrimSpace(line[i+3:])
 }
 
 func highlightLine(lexer chroma.Lexer, style *chroma.Style, line string) DiffLine {
