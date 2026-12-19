@@ -1,0 +1,326 @@
+package git
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+var ErrNotInstalled = errors.New("git binary not found in PATH")
+
+const branchLogLimit = 20
+
+type Change struct {
+	Path   string
+	Code   byte
+	Staged bool
+}
+
+type Status struct {
+	Branch   string
+	Upstream string
+	Ahead    int
+	Behind   int
+	Detached bool
+	Unborn   bool
+	Changes  []Change
+}
+
+type Branch struct {
+	Name    string
+	Current bool
+}
+
+type Commit struct {
+	Hash    string
+	Subject string
+}
+
+func CheckAvailable() error {
+	if _, err := exec.LookPath("git"); err != nil {
+		return fmt.Errorf("%w: install git and make sure it is on PATH", ErrNotInstalled)
+	}
+	return nil
+}
+
+type runFunc func(dir string, args ...string) (string, error)
+
+type Runner struct {
+	root string
+	run  func(args ...string) (string, error)
+}
+
+func (r *Runner) Root() string { return r.root }
+
+func (r *Runner) GitDir() (string, error) {
+	out, err := r.run("rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
+func Open(dir string) (*Runner, error) {
+	if err := CheckAvailable(); err != nil {
+		return nil, err
+	}
+	return open(dir, runGit)
+}
+
+func open(dir string, run runFunc) (*Runner, error) {
+	out, err := run(dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return nil, fmt.Errorf("not a git repository: %w", err)
+	}
+	root := strings.TrimSpace(out)
+	if root == "" {
+		return nil, errors.New("git rev-parse returned no repository root")
+	}
+	return &Runner{root: root, run: func(args ...string) (string, error) {
+		return run(root, args...)
+	}}, nil
+}
+
+func runGit(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
+	}
+	return stdout.String(), nil
+}
+
+func (r *Runner) Status() (Status, error) {
+	out, err := r.run("status", "--porcelain=v1", "--branch", "-z", "--untracked-files=all")
+	if err != nil {
+		return Status{}, err
+	}
+	return parseStatus(out), nil
+}
+
+func (r *Runner) Head() (string, error) {
+	out, err := r.run("rev-parse", "--short", "HEAD")
+	if err != nil {
+		return "", nil
+	}
+	return strings.TrimSpace(out), nil
+}
+
+func (r *Runner) Branches() ([]Branch, error) {
+	out, err := r.run("branch", "--format=%(HEAD)%00%(refname:short)")
+	if err != nil {
+		return nil, err
+	}
+	return parseBranches(out), nil
+}
+
+func (r *Runner) Log(limit int) ([]Commit, error) {
+	out, err := r.run("log", "--format=%h%x00%s", "-n", strconv.Itoa(limit))
+	if err != nil {
+		if _, headErr := r.run("rev-parse", "--verify", "--quiet", "HEAD"); headErr != nil {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return parseLog(out), nil
+}
+
+func (r *Runner) Diff(c Change) (string, error) {
+	if c.Code == '?' {
+		return r.untrackedDiff(c.Path)
+	}
+	if c.Staged {
+		return r.run("diff", "--cached", "--", c.Path)
+	}
+	return r.run("diff", "--", c.Path)
+}
+
+func (r *Runner) untrackedDiff(path string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(r.root, path))
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, line := range strings.SplitAfter(string(data), "\n") {
+		if line == "" {
+			continue
+		}
+		b.WriteByte('+')
+		b.WriteString(line)
+		if !strings.HasSuffix(line, "\n") {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String(), nil
+}
+
+func (r *Runner) Show(hash string) (string, error) {
+	return r.run("show", "--no-color", hash)
+}
+
+func (r *Runner) BranchLog(name string) (string, error) {
+	return r.run("log", "--no-color", "--oneline", "-n", strconv.Itoa(branchLogLimit), name)
+}
+
+func (r *Runner) Stage(path string) error {
+	_, err := r.run("add", "--", path)
+	return err
+}
+
+func (r *Runner) Unstage(path string) error {
+	if _, err := r.run("restore", "--staged", "--", path); err != nil {
+		if _, rmErr := r.run("rm", "--cached", "--quiet", "--", path); rmErr != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Runner) Commit(message string) error {
+	_, err := r.run("commit", "-m", message)
+	return err
+}
+
+func (r *Runner) DiscardWorktree(path string) error {
+	_, err := r.run("checkout", "--", path)
+	return err
+}
+
+func (r *Runner) DiscardAll(path string) error {
+	if _, err := r.run("restore", "--source=HEAD", "--staged", "--worktree", "--", path); err != nil {
+		if _, rmErr := r.run("rm", "--cached", "--quiet", "--", path); rmErr != nil {
+			return err
+		}
+		if err := os.Remove(filepath.Join(r.root, path)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Runner) DiscardUntracked(path string) error {
+	err := os.Remove(filepath.Join(r.root, path))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+func (r *Runner) Checkout(name string) error {
+	_, err := r.run("switch", name)
+	return err
+}
+
+func parseStatus(out string) Status {
+	var st Status
+	tokens := strings.Split(out, "\x00")
+	i := 0
+	if len(tokens) > 0 && strings.HasPrefix(tokens[0], "## ") {
+		parseHeader(strings.TrimPrefix(tokens[0], "## "), &st)
+		i = 1
+	}
+	for ; i < len(tokens); i++ {
+		rec := tokens[i]
+		if len(rec) < 4 {
+			continue
+		}
+		x, y := rec[0], rec[1]
+		path := rec[3:]
+		if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
+			i++
+		}
+		if x == '!' && y == '!' {
+			continue
+		}
+		if x == '?' && y == '?' {
+			st.Changes = append(st.Changes, Change{Path: path, Code: '?', Staged: false})
+			continue
+		}
+		if x != ' ' {
+			st.Changes = append(st.Changes, Change{Path: path, Code: x, Staged: true})
+		}
+		if y != ' ' {
+			st.Changes = append(st.Changes, Change{Path: path, Code: y, Staged: false})
+		}
+	}
+	return st
+}
+
+func parseHeader(h string, st *Status) {
+	if h == "HEAD (no branch)" {
+		st.Detached = true
+		return
+	}
+	if rest, ok := strings.CutPrefix(h, "No commits yet on "); ok {
+		st.Unborn = true
+		st.Branch = rest
+		return
+	}
+	if rest, ok := strings.CutPrefix(h, "Initial commit on "); ok {
+		st.Unborn = true
+		st.Branch = rest
+		return
+	}
+	local := h
+	if idx := strings.Index(h, " ["); idx >= 0 {
+		parseCounts(strings.TrimSuffix(h[idx+2:], "]"), st)
+		local = h[:idx]
+	}
+	if left, right, ok := strings.Cut(local, "..."); ok {
+		st.Branch = left
+		st.Upstream = right
+		return
+	}
+	st.Branch = local
+}
+
+func parseCounts(counts string, st *Status) {
+	for _, part := range strings.Split(counts, ",") {
+		part = strings.TrimSpace(part)
+		switch {
+		case strings.HasPrefix(part, "ahead "):
+			st.Ahead, _ = strconv.Atoi(strings.TrimPrefix(part, "ahead "))
+		case strings.HasPrefix(part, "behind "):
+			st.Behind, _ = strconv.Atoi(strings.TrimPrefix(part, "behind "))
+		}
+	}
+}
+
+func parseBranches(out string) []Branch {
+	var branches []Branch
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			continue
+		}
+		head, name, ok := strings.Cut(line, "\x00")
+		if !ok || name == "" {
+			continue
+		}
+		branches = append(branches, Branch{Name: name, Current: strings.TrimSpace(head) == "*"})
+	}
+	return branches
+}
+
+func parseLog(out string) []Commit {
+	var commits []Commit
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			continue
+		}
+		hash, subject, _ := strings.Cut(line, "\x00")
+		commits = append(commits, Commit{Hash: hash, Subject: subject})
+	}
+	return commits
+}
