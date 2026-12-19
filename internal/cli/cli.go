@@ -14,7 +14,7 @@ import (
 
 const usageText = `usage: sit [-C dir] [--inline] [--fps n]
 
-A lazygit-style terminal UI for reviewing, staging, and committing changes.
+A terminal UI for reviewing, staging, and committing changes.
 
 flags:
   -C dir    run in the repository containing dir (default ".")

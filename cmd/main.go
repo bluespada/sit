@@ -1,4 +1,3 @@
-// Command sit is a lazygit-style terminal UI for git.
 package main
 
 import (
