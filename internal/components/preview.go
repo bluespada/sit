@@ -10,6 +10,7 @@ import (
 type PreviewState struct {
 	Title     state.Signal[string]
 	Lines     state.Signal[[]DiffLine]
+	Image     state.Signal[string]
 	ScrollPos state.Signal[int]
 }
 
@@ -31,6 +32,7 @@ func NewPreview(layout *state.Layout, onScroll func(int), onScrollTo func(float6
 	p := &Preview{layout: layout, onScroll: onScroll, onScrollTo: onScrollTo, scrollBar: newScrollBar()}
 	p.state.Title.Init("Preview")
 	p.state.Lines.Init(nil)
+	p.state.Image.Init("")
 	p.state.ScrollPos.Init(0)
 	p.scope = ranch.NewScope(p.Render)
 	return p
@@ -39,6 +41,7 @@ func NewPreview(layout *state.Layout, onScroll func(int), onScrollTo func(float6
 func (p *Preview) Bind(set *ranch.StateSet) {
 	set.Use(p.state.Title.Field())
 	set.Use(p.state.Lines.Field())
+	set.Use(p.state.Image.Field())
 	set.Use(p.state.ScrollPos.Field())
 	p.scrollBar.bind(set)
 }
@@ -51,13 +54,36 @@ func (p *Preview) Offset() int { return p.state.ScrollPos.Get() }
 
 func (p *Preview) Lines() []DiffLine { return p.state.Lines.Get() }
 
+func (p *Preview) Image() string { return p.state.Image.Get() }
+
+func (p *Preview) SetImage(title, data string) {
+	if p.state.Title.Get() != title {
+		p.state.Title.Set(title)
+	}
+	if p.state.Image.Get() != data {
+		p.state.Image.Set(data)
+	}
+	if len(p.state.Lines.Get()) > 0 {
+		p.state.Lines.Set(nil)
+	}
+	if p.state.ScrollPos.Get() != 0 {
+		p.state.ScrollPos.Set(0)
+	}
+}
+
 func (p *Preview) Set(title string, lines []DiffLine, reset bool) {
 	again := p.state.Title.Get() == title && linesEqual(p.state.Lines.Get(), lines)
 	if again {
 		if reset && p.state.ScrollPos.Get() != 0 {
 			p.state.ScrollPos.Set(0)
 		}
+		if p.state.Image.Get() != "" {
+			p.state.Image.Set("")
+		}
 		return
+	}
+	if p.state.Image.Get() != "" {
+		p.state.Image.Set("")
 	}
 	p.state.Title.Set(title)
 	p.state.Lines.Set(lines)
@@ -132,6 +158,7 @@ func previewInner(height int) int { return max(bodyHeight(height)-2, 1) }
 func (p *Preview) Render() ranch.Element {
 	title := ranch.UseField(p.state.Title.Field())
 	lines := ranch.UseField(p.state.Lines.Field())
+	image := ranch.UseField(p.state.Image.Field())
 	scroll := ranch.UseField(p.state.ScrollPos.Field())
 	width := ranch.UseField(p.layout.Width.Field())
 	height := ranch.UseField(p.layout.Height.Field())
@@ -144,7 +171,14 @@ func (p *Preview) Render() ranch.Element {
 	wrapped := p.wrapped(lines)
 	offset := clamp(scroll, 0, max(len(wrapped)-inner, 0))
 	var child ranch.Element
-	if len(wrapped) == 0 {
+	if image != "" {
+		child = ranch.Image{
+			Source: ranch.ImageBinary(image),
+			Width:  max(previewWidth-2, 1),
+			Height: inner,
+			Style:  ranch.ImageStyle{Alignment: ranch.AlignmentCenter},
+		}
+	} else if len(wrapped) == 0 {
 		child = ranch.Text{
 			Style:    ranch.TextStyle{Dim: true},
 			Child:    "no preview",

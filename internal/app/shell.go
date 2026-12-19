@@ -33,7 +33,7 @@ func (a *App) Render() ranch.Element {
 	commits := ranch.UseField(a.commits.ItemsField())
 	filesH, branchesH, commitsH, spacerH := components.SidebarHeights(
 		bodyHeight,
-		components.FileRowCount(changes),
+		components.FileRowCount(changes, ranch.UseField(a.files.CollapsedField())),
 		len(branches),
 		len(commits),
 	)

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bluespada/ranch"
 	"github.com/bluespada/sit/internal/components"
@@ -18,6 +19,7 @@ type fakeRepo struct {
 	commits   []git.Commit
 	branchLog string
 	showOut   string
+	imageData string
 	longDiff  bool
 	actionErr error
 	calls     []string
@@ -92,6 +94,14 @@ func (f *fakeRepo) BranchLog(name string) (string, error) {
 		return f.branchLog, nil
 	}
 	return "log " + name, nil
+}
+
+func (f *fakeRepo) ReadImage(path string) (string, error) {
+	f.record("readimage " + path)
+	if f.imageData != "" {
+		return f.imageData, nil
+	}
+	return "aGVsbG8=", nil
 }
 
 func (f *fakeRepo) Stage(path string) error {
@@ -624,8 +634,16 @@ func TestBracketKeysShouldResizeSidebar(t *testing.T) {
 	}
 }
 
+func immediatePreview(app *App) {
+	app.previewAfter = func(d time.Duration, fn func()) func() {
+		fn()
+		return func() {}
+	}
+}
+
 func TestAsyncWorkerShouldApplyQueuedActions(t *testing.T) {
 	app := mustNewApp(t, newFakeRepo())
+	immediatePreview(app)
 	app.EnableAsync()
 	defer app.OnUnmount()
 
@@ -643,6 +661,7 @@ func TestAsyncWorkerShouldApplyQueuedActions(t *testing.T) {
 func TestAsyncWorkerShouldCoalescePreviewRequests(t *testing.T) {
 	repo := newFakeRepo()
 	app := mustNewApp(t, repo)
+	immediatePreview(app)
 	app.EnableAsync()
 	defer app.OnUnmount()
 
@@ -656,6 +675,38 @@ func TestAsyncWorkerShouldCoalescePreviewRequests(t *testing.T) {
 	}
 	if !strings.Contains(previewText(app), "l1 b.go") {
 		t.Fatalf("preview = %q, want final b.go diff", previewText(app))
+	}
+}
+
+func TestPreviewDebounceShouldCancelSupersededRequests(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	var pending []func()
+	stops := 0
+	app.previewAfter = func(d time.Duration, fn func()) func() {
+		pending = append(pending, fn)
+		return func() { stops++ }
+	}
+	app.EnableAsync()
+	defer app.OnUnmount()
+
+	press(t, app, 'j')
+	press(t, app, 'j')
+
+	if len(pending) != 2 {
+		t.Fatalf("scheduled timers = %d, want 2", len(pending))
+	}
+	if stops != 1 {
+		t.Fatalf("cancelled timers = %d, want 1", stops)
+	}
+	pending[len(pending)-1]()
+	app.sync()
+
+	if !strings.Contains(previewText(app), "l1 new.txt") {
+		t.Fatalf("preview = %q, want final new.txt diff", previewText(app))
+	}
+	if repo.hasCall("diff b.go") {
+		t.Fatalf("calls = %q, debounced intermediate selection should not fetch", repo.calls)
 	}
 }
 
@@ -756,6 +807,76 @@ func TestMenuKeysShouldCancelWithoutRunning(t *testing.T) {
 	}
 	if app.menuOpen.Load() {
 		t.Fatal("menu should close on escape")
+	}
+}
+
+func TestFolderShouldPreviewCombinedDiffAndFileShouldPreviewOwnDiff(t *testing.T) {
+	repo := newFakeRepo()
+	repo.status.Changes = []git.Change{
+		{Path: "internal/a.go", Code: '?', Staged: false},
+		{Path: "internal/b.go", Code: '?', Staged: false},
+	}
+	app := mustNewApp(t, repo)
+
+	if got := app.preview.Title(); got != "Folder · /" {
+		t.Fatalf("initial title = %q, want root folder", got)
+	}
+	rootPreview := previewText(app)
+	if !strings.Contains(rootPreview, "l1 internal/a.go") || !strings.Contains(rootPreview, "l1 internal/b.go") {
+		t.Fatalf("root folder preview = %q, want both file diffs", rootPreview)
+	}
+
+	press(t, app, 'j')
+	if got := app.preview.Title(); got != "Folder · internal/" {
+		t.Fatalf("folder title = %q, want internal folder", got)
+	}
+	if !strings.Contains(previewText(app), "l1 internal/a.go") {
+		t.Fatalf("folder preview = %q, want combined diff", previewText(app))
+	}
+
+	press(t, app, 'j')
+	if got := app.preview.Title(); got != "Diff · internal/a.go" {
+		t.Fatalf("file title = %q, want single file diff", got)
+	}
+	if got := previewText(app); strings.Contains(got, "internal/b.go") {
+		t.Fatalf("file preview = %q, should not include sibling file", got)
+	}
+}
+
+func TestImagePreviewShouldLoadImageBytes(t *testing.T) {
+	repo := newFakeRepo()
+	repo.status.Changes = []git.Change{{Path: "assets/pic.png", Code: '?', Staged: false}}
+	repo.imageData = "iVBORw0KGgo="
+	app := mustNewApp(t, repo)
+
+	app.files.SelectVisible(2)
+	app.selectFile()
+
+	if got := app.preview.Image(); got != "iVBORw0KGgo=" {
+		t.Fatalf("image = %q, want base64 payload", got)
+	}
+	if got := app.preview.Title(); got != "Diff · assets/pic.png" {
+		t.Fatalf("title = %q, want diff title", got)
+	}
+	if !repo.hasCall("readimage assets/pic.png") {
+		t.Fatalf("calls = %q, want readimage", repo.calls)
+	}
+}
+
+func TestSingleImageFolderShouldPreviewImageElement(t *testing.T) {
+	repo := newFakeRepo()
+	repo.status.Changes = []git.Change{{Path: "assets/pic.png", Code: '?', Staged: false}}
+	repo.imageData = "iVBORw0KGgo="
+	app := mustNewApp(t, repo)
+
+	app.files.SelectVisible(1)
+	app.selectFile()
+
+	if got := app.preview.Title(); got != "Folder · assets/" {
+		t.Fatalf("title = %q, want assets folder", got)
+	}
+	if got := app.preview.Image(); got != "iVBORw0KGgo=" {
+		t.Fatalf("image = %q, want base64 payload", got)
 	}
 }
 

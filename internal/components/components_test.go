@@ -59,6 +59,7 @@ func TestFilesRenderShouldShowTreeAndSelection(t *testing.T) {
 		{Path: "internal/app/app.go", Code: '?', Staged: false},
 		{Path: "internal/app/shell.go", Code: '?', Staged: false},
 	})
+	files.SelectVisible(3)
 
 	got := rendered(files.Render())
 
@@ -189,6 +190,37 @@ func TestCommitsSelectShouldNotScrollViewport(t *testing.T) {
 
 	if got := commits.state.ScrollPos.Get(); got != 4 {
 		t.Fatalf("scroll = %d after click select, want unchanged 4", got)
+	}
+}
+
+func TestFilesShouldCollapseAndExpandSelectedFolder(t *testing.T) {
+	layout := state.NewLayout()
+	files := NewFiles(layout, nil, nil)
+	changes := []git.Change{
+		{Path: "internal/app/app.go", Code: '?', Staged: false},
+		{Path: "internal/app/shell.go", Code: '?', Staged: false},
+	}
+	files.SetChanges(changes)
+
+	if got := len(files.rows()); got != 6 {
+		t.Fatalf("expanded rows = %d, want header, root, two dirs, two files", got)
+	}
+	files.SelectVisible(1)
+	if !files.Activate() {
+		t.Fatal("folder selection should activate")
+	}
+	if got := len(files.rows()); got != 3 {
+		t.Fatalf("collapsed rows = %d, want header, root, internal", got)
+	}
+	selection, ok := files.Selection()
+	if !ok || !selection.Dir || selection.Path != "internal" {
+		t.Fatalf("selection = %+v/%v, want internal dir", selection, ok)
+	}
+	if !files.Activate() {
+		t.Fatal("second activate should expand")
+	}
+	if got := len(files.rows()); got != 6 {
+		t.Fatalf("re-expanded rows = %d, want 6", got)
 	}
 }
 
@@ -455,6 +487,39 @@ func findPanelBox(e ranch.Element) (ranch.Box, bool) {
 		}
 	}
 	return ranch.Box{}, false
+}
+
+func TestPreviewSetImageShouldReplaceCodeLines(t *testing.T) {
+	preview := NewPreview(state.NewLayout(), nil, nil)
+	preview.Set("Diff · a.go", HighlightDiff("+code\n", "a.go"), true)
+
+	preview.SetImage("Diff · pic.png", "aGVsbG8=")
+
+	if got := preview.Image(); got != "aGVsbG8=" {
+		t.Fatalf("image = %q, want base64", got)
+	}
+	if got := len(preview.Lines()); got != 0 {
+		t.Fatalf("lines = %d, want cleared", got)
+	}
+	if got := preview.Title(); got != "Diff · pic.png" {
+		t.Fatalf("title = %q, want pic title", got)
+	}
+}
+
+func containsImage(e ranch.Element) bool {
+	switch v := e.(type) {
+	case ranch.Image:
+		return true
+	case ranch.Box:
+		for _, child := range v.Children {
+			if containsImage(child) {
+				return true
+			}
+		}
+	case ranch.ScrollView:
+		return containsImage(v.Child)
+	}
+	return false
 }
 
 func TestHelpModalShouldListShortcuts(t *testing.T) {

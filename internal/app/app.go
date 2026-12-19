@@ -1,7 +1,9 @@
 package app
 
 import (
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -14,6 +16,8 @@ import (
 
 const logLimit = 50
 const refreshInterval = 2 * time.Second
+const previewDebounce = 80 * time.Millisecond
+const folderDiffWorkers = 8
 
 type Repo interface {
 	Status() (git.Status, error)
@@ -23,6 +27,7 @@ type Repo interface {
 	Diff(change git.Change) (string, error)
 	Show(hash string) (string, error)
 	BranchLog(name string) (string, error)
+	ReadImage(path string) (string, error)
 	Stage(path string) error
 	Unstage(path string) error
 	DiscardWorktree(path string) error
@@ -45,18 +50,24 @@ type App struct {
 	footer   *components.Footer
 	menu     *components.Menu
 
-	previewSeq atomic.Uint64
-	helpOpen   atomic.Bool
-	menuOpen   atomic.Bool
-	menuPick   func(int)
-	jobs       chan func()
-	stop       chan struct{}
-	tickerStop chan struct{}
-	watcher    *watch.Watcher
+	previewSeq   atomic.Uint64
+	previewStop  func()
+	previewAfter func(d time.Duration, fn func()) (stop func())
+	helpOpen     atomic.Bool
+	menuOpen     atomic.Bool
+	menuPick     func(int)
+	jobs         chan func()
+	stop         chan struct{}
+	tickerStop   chan struct{}
+	watcher      *watch.Watcher
 }
 
 func New(repo Repo, repoName string) (*App, error) {
 	a := &App{repo: repo, repoName: repoName, layout: state.NewLayout()}
+	a.previewAfter = func(d time.Duration, fn func()) func() {
+		timer := time.AfterFunc(d, fn)
+		return func() { timer.Stop() }
+	}
 	a.header = components.NewHeader(a.layout)
 	a.files = components.NewFiles(a.layout, a.selectFile, a.ResizeSidebar)
 	a.branches = components.NewBranches(a.layout, a.selectBranch, a.ResizeSidebar)
@@ -142,35 +153,131 @@ func (a *App) refreshCore() {
 	if a.footer.Notice().Error {
 		a.footer.ClearNotice()
 	}
-	title, lines := a.buildPreview()
-	a.preview.Set(title, lines, false)
+	v := a.buildPreview()
+	a.applyPreview(v, false)
 }
 
-func (a *App) buildPreview() (string, []components.DiffLine) {
+func (a *App) applyPreview(v previewData, reset bool) {
+	if v.image != "" {
+		a.preview.SetImage(v.title, v.image)
+		return
+	}
+	a.preview.Set(v.title, v.lines, reset)
+}
+
+type previewData struct {
+	title string
+	lines []components.DiffLine
+	image string
+}
+
+func isImagePath(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+		return true
+	}
+	return false
+}
+
+func (a *App) buildPreview() previewData {
 	focus := a.layout.Focus.Get()
 	switch focus {
 	case state.FocusFiles:
-		if c, ok := a.files.Selected(); ok {
-			title := "Diff · " + c.Path
-			if c.Staged {
-				title = "Staged diff · " + c.Path
-			}
-			text, err := a.repo.Diff(c)
-			if err != nil {
-				a.footer.SetNotice(err.Error(), true)
-				return title, nil
-			}
-			return title, components.HighlightDiff(text, c.Path)
+		selection, ok := a.files.Selection()
+		if !ok {
+			return previewData{title: "Preview"}
 		}
+		if selection.Dir {
+			title := "Folder · /"
+			if selection.Path != "" {
+				title = "Folder · " + selection.Path + "/"
+			}
+			path := selection.Path
+			var matching []git.Change
+			for _, c := range a.files.Changes() {
+				if path != "" && c.Path != path && !strings.HasPrefix(c.Path, path+"/") {
+					continue
+				}
+				matching = append(matching, c)
+			}
+			if len(matching) == 1 && isImagePath(matching[0].Path) {
+				if data, err := a.repo.ReadImage(matching[0].Path); err == nil {
+					return previewData{title: title, image: data}
+				}
+			}
+			if a.jobs == nil || len(matching) <= 1 {
+				var combined strings.Builder
+				for _, c := range matching {
+					if isImagePath(c.Path) {
+						appendDiff(&combined, c.Path, "Binary files a/"+c.Path+" and b/"+c.Path+" differ\n")
+						continue
+					}
+					text, err := a.repo.Diff(c)
+					if err != nil {
+						a.footer.SetNotice(err.Error(), true)
+						return previewData{title: title}
+					}
+					appendDiff(&combined, c.Path, text)
+				}
+				return previewData{title: title, lines: components.HighlightDiff(combined.String(), "")}
+			}
+			results := make([]string, len(matching))
+			errs := make([]error, len(matching))
+			var wg sync.WaitGroup
+			sem := make(chan struct{}, folderDiffWorkers)
+			for i, c := range matching {
+				if isImagePath(c.Path) {
+					results[i] = "Binary files a/" + c.Path + " and b/" + c.Path + " differ\n"
+					continue
+				}
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					results[i], errs[i] = a.repo.Diff(c)
+				}()
+			}
+			wg.Wait()
+			var combined strings.Builder
+			for i, c := range matching {
+				if errs[i] != nil {
+					a.footer.SetNotice(errs[i].Error(), true)
+					return previewData{title: title}
+				}
+				appendDiff(&combined, c.Path, results[i])
+			}
+			return previewData{title: title, lines: components.HighlightDiff(combined.String(), "")}
+		}
+		c := selection.Change
+		title := "Diff · " + c.Path
+		if c.Staged {
+			title = "Staged diff · " + c.Path
+		}
+		if isImagePath(c.Path) {
+			data, err := a.repo.ReadImage(c.Path)
+			if err == nil {
+				return previewData{title: title, image: data}
+			}
+		}
+		text, err := a.repo.Diff(c)
+		if err != nil {
+			a.footer.SetNotice(err.Error(), true)
+			return previewData{title: title}
+		}
+		if text == "" && c.Code == '?' {
+			text = "Binary files /dev/null and b/" + c.Path + " differ\n"
+		}
+		return previewData{title: title, lines: components.HighlightDiff(text, c.Path)}
 	case state.FocusBranches:
 		if b, ok := a.branches.Selected(); ok {
 			title := "Log · " + b.Name
 			text, err := a.repo.BranchLog(b.Name)
 			if err != nil {
 				a.footer.SetNotice(err.Error(), true)
-				return title, nil
+				return previewData{title: title}
 			}
-			return title, components.HighlightDiff(text, "")
+			return previewData{title: title, lines: components.HighlightDiff(text, "")}
 		}
 	case state.FocusCommits:
 		if c, ok := a.commits.Selected(); ok {
@@ -178,31 +285,48 @@ func (a *App) buildPreview() (string, []components.DiffLine) {
 			text, err := a.repo.Show(c.Hash)
 			if err != nil {
 				a.footer.SetNotice(err.Error(), true)
-				return title, nil
+				return previewData{title: title}
 			}
-			return title, components.HighlightDiff(text, "")
+			return previewData{title: title, lines: components.HighlightDiff(text, "")}
 		}
 	}
-	return "Preview", nil
+	return previewData{title: "Preview"}
 }
 
 func (a *App) requestPreview(reset bool) {
 	if a.jobs == nil {
-		title, lines := a.buildPreview()
-		a.preview.Set(title, lines, reset)
+		a.applyPreview(a.buildPreview(), reset)
 		return
 	}
 	gen := a.previewSeq.Add(1)
-	a.run(func() {
-		if a.previewSeq.Load() != gen {
-			return
+	if a.previewStop != nil {
+		a.previewStop()
+	}
+	schedule := a.previewAfter
+	if schedule == nil {
+		schedule = func(d time.Duration, fn func()) func() {
+			timer := time.AfterFunc(d, fn)
+			return func() { timer.Stop() }
 		}
-		title, lines := a.buildPreview()
-		if a.previewSeq.Load() != gen {
-			return
-		}
-		a.preview.Set(title, lines, reset)
+	}
+	a.previewStop = schedule(previewDebounce, func() {
+		a.run(func() {
+			if a.previewSeq.Load() != gen {
+				return
+			}
+			a.applyPreview(a.buildPreview(), reset)
+		})
 	})
+}
+
+func appendDiff(b *strings.Builder, path, text string) {
+	if !strings.HasPrefix(text, "diff --git ") {
+		b.WriteString("diff --git a/" + path + " b/" + path + "\n")
+	}
+	b.WriteString(text)
+	if !strings.HasSuffix(text, "\n") {
+		b.WriteString("\n")
+	}
 }
 
 func (a *App) move(delta int) {
@@ -239,9 +363,8 @@ func (a *App) setFocus(focus state.Focus) {
 	a.requestPreview(true)
 }
 
-func (a *App) selectFile(index int) {
+func (a *App) selectFile() {
 	a.layout.Focus.Set(state.FocusFiles)
-	a.files.Select(index)
 	a.requestPreview(true)
 }
 
@@ -259,6 +382,10 @@ func (a *App) selectCommit(index int) {
 
 func (a *App) toggleStage() {
 	if a.layout.Focus.Get() != state.FocusFiles {
+		return
+	}
+	if a.files.Activate() {
+		a.requestPreview(true)
 		return
 	}
 	c, ok := a.files.Selected()
@@ -293,6 +420,10 @@ func (a *App) enter() {
 	}
 	switch a.layout.Focus.Get() {
 	case state.FocusFiles:
+		if a.files.Activate() {
+			a.requestPreview(true)
+			return
+		}
 		a.toggleStage()
 	case state.FocusBranches:
 		a.checkout()

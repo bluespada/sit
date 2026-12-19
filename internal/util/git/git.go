@@ -2,16 +2,21 @@ package git
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 var ErrNotInstalled = errors.New("git binary not found in PATH")
+
+var ErrUnsupportedImage = errors.New("unsupported image format")
 
 const branchLogLimit = 20
 
@@ -147,10 +152,21 @@ func (r *Runner) Diff(c Change) (string, error) {
 	return r.run("diff", "--", c.Path)
 }
 
+func isBinary(data []byte) bool {
+	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		return true
+	}
+	mime := http.DetectContentType(data)
+	return !strings.HasPrefix(mime, "text/") && mime != "application/json" && mime != "application/xml" && mime != "application/javascript"
+}
+
 func (r *Runner) untrackedDiff(path string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(r.root, path))
 	if err != nil {
 		return "", err
+	}
+	if isBinary(data) {
+		return "Binary files /dev/null and b/" + path + " differ\n", nil
 	}
 	var b strings.Builder
 	for _, line := range strings.SplitAfter(string(data), "\n") {
@@ -191,6 +207,19 @@ func (r *Runner) Unstage(path string) error {
 func (r *Runner) Commit(message string) error {
 	_, err := r.run("commit", "-m", message)
 	return err
+}
+
+func (r *Runner) ReadImage(path string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(r.root, path))
+	if err != nil {
+		return "", err
+	}
+	switch http.DetectContentType(data) {
+	case "image/png", "image/jpeg", "image/gif", "image/webp":
+	default:
+		return "", ErrUnsupportedImage
+	}
+	return base64.StdEncoding.EncodeToString(data), nil
 }
 
 func (r *Runner) DiscardWorktree(path string) error {

@@ -286,6 +286,75 @@ func TestDiscardUntrackedShouldIgnoreMissingFile(t *testing.T) {
 	}
 }
 
+func TestUntrackedPNGShouldBeTreatedAsBinaryForDiff(t *testing.T) {
+	root := t.TempDir()
+	png := []byte("\x89PNG\r\n\x1a\nabc")
+	if err := os.WriteFile(root+"/shot.png", png, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runner := &Runner{root: root, run: func(args ...string) (string, error) {
+		t.Fatalf("unexpected git call %q", args)
+		return "", nil
+	}}
+
+	got, err := runner.Diff(Change{Path: "shot.png", Code: '?'})
+
+	if err != nil || got != "Binary files /dev/null and b/shot.png differ\n" {
+		t.Fatalf("Diff = %q, %v; want binary message", got, err)
+	}
+}
+
+func TestDiffUntrackedShouldShowBinaryMessageForBinaryFile(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(root+"/blob.bin", []byte{0, 1, 2, 0}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runner := &Runner{root: root, run: func(args ...string) (string, error) {
+		t.Fatalf("unexpected git call %q", args)
+		return "", nil
+	}}
+
+	got, err := runner.Diff(Change{Path: "blob.bin", Code: '?'})
+
+	if err != nil || got != "Binary files /dev/null and b/blob.bin differ\n" {
+		t.Fatalf("Diff = %q, %v; want binary message", got, err)
+	}
+}
+
+func TestReadImageShouldRejectUnsupportedFormat(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(root+"/blob.bin", []byte{0, 1, 2, 0}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runner := &Runner{root: root, run: func(args ...string) (string, error) {
+		t.Fatalf("unexpected git call %q", args)
+		return "", nil
+	}}
+
+	_, err := runner.ReadImage("blob.bin")
+
+	if err != ErrUnsupportedImage {
+		t.Fatalf("error = %v, want ErrUnsupportedImage", err)
+	}
+}
+
+func TestReadImageShouldEncodeFileAsBase64(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(root+"/pic.png", []byte("\x89PNG\r\n\x1a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runner := &Runner{root: root, run: func(args ...string) (string, error) {
+		t.Fatalf("unexpected git call %q", args)
+		return "", nil
+	}}
+
+	got, err := runner.ReadImage("pic.png")
+
+	if err != nil || got != "iVBORw0KGgo=" {
+		t.Fatalf("ReadImage = %q, %v; want iVBORw0KGgo=", got, err)
+	}
+}
+
 func TestCommitShouldPassMessageAsOneArgument(t *testing.T) {
 	runner, args := recordingRunner("")
 
