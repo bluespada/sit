@@ -69,6 +69,9 @@ func New(repo Repo, repoName string) (*App, error) {
 	a.Use(&a.layout.SidebarWidth)
 	a.Use(&a.layout.Width)
 	a.Use(&a.layout.Height)
+	a.Use(&a.layout.FilesHeight)
+	a.Use(&a.layout.BranchesHeight)
+	a.Use(&a.layout.CommitsHeight)
 	a.header.Bind(&a.StateSet)
 	a.files.Bind(&a.StateSet)
 	a.branches.Bind(&a.StateSet)
@@ -130,8 +133,10 @@ func (a *App) refreshCore() {
 	}
 	a.branches.SetItems(br)
 	cm := make([]components.Commit, 0, len(commits))
-	for _, c := range commits {
-		cm = append(cm, components.Commit{Hash: c.Hash, Subject: c.Subject})
+	tracking := status.Upstream != "" && !status.Detached
+	for i, c := range commits {
+		pushed := tracking && i >= status.Ahead
+		cm = append(cm, components.Commit{Hash: c.Hash, Subject: c.Subject, Pushed: pushed})
 	}
 	a.commits.SetItems(cm)
 	if a.footer.Notice().Error {

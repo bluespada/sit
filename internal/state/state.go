@@ -77,19 +77,53 @@ func (f Focus) Title() string {
 }
 
 type Layout struct {
-	Focus        Signal[Focus]
-	SidebarWidth Signal[int]
-	Width        Signal[int]
-	Height       Signal[int]
+	Focus          Signal[Focus]
+	SidebarWidth   Signal[int]
+	FilesHeight    Signal[int]
+	BranchesHeight Signal[int]
+	CommitsHeight  Signal[int]
+	Width          Signal[int]
+	Height         Signal[int]
 }
 
 func NewLayout() *Layout {
 	l := &Layout{}
 	l.Focus.Init(FocusFiles)
 	l.SidebarWidth.Init(DefaultSidebarWidth)
+	l.FilesHeight.Init(8)
+	l.BranchesHeight.Init(8)
+	l.CommitsHeight.Init(8)
 	l.Width.Init(100)
 	l.Height.Init(30)
 	return l
+}
+
+func (l *Layout) PanelHeight(focus Focus) int {
+	switch focus {
+	case FocusBranches:
+		return l.BranchesHeight.Get()
+	case FocusCommits:
+		return l.CommitsHeight.Get()
+	default:
+		return l.FilesHeight.Get()
+	}
+}
+
+func (l *Layout) setPanelHeight(focus Focus, height int) {
+	switch focus {
+	case FocusBranches:
+		if l.BranchesHeight.Get() != height {
+			l.BranchesHeight.Set(height)
+		}
+	case FocusCommits:
+		if l.CommitsHeight.Get() != height {
+			l.CommitsHeight.Set(height)
+		}
+	default:
+		if l.FilesHeight.Get() != height {
+			l.FilesHeight.Set(height)
+		}
+	}
 }
 
 func (l *Layout) Dimensions() (int, int) { return l.Width.Get(), l.Height.Get() }

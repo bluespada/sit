@@ -17,6 +17,7 @@ type CommitsState struct {
 type Commit struct {
 	Hash    string
 	Subject string
+	Pushed  bool
 }
 
 type Commits struct {
@@ -48,6 +49,8 @@ func (c *Commits) Scope() ranch.Element { return c.scope }
 
 func (c *Commits) Items() []Commit { return c.state.Items.Get() }
 
+func (c *Commits) ItemsField() *ranch.Field[[]Commit] { return c.state.Items.Field() }
+
 func (c *Commits) Cursor() int { return c.state.Cursor.Get() }
 
 func (c *Commits) Selected() (Commit, bool) {
@@ -68,9 +71,10 @@ func (c *Commits) SetItems(items []Commit) {
 	c.state.ScrollPos.Set(clamp(c.state.ScrollPos.Get(), 0, c.maxScroll()))
 }
 
+func (c *Commits) innerHeight() int { return max(c.layout.CommitsHeight.Get()-2, 1) }
+
 func (c *Commits) maxScroll() int {
-	_, height := c.layout.Dimensions()
-	return max(len(c.Items())-panelInner(height), 0)
+	return max(len(c.Items())-c.innerHeight(), 0)
 }
 
 func (c *Commits) Select(index int) {
@@ -92,8 +96,7 @@ func (c *Commits) Jump(top bool) {
 }
 
 func (c *Commits) centerCursor() {
-	_, height := c.layout.Dimensions()
-	inner := panelInner(height)
+	inner := c.innerHeight()
 	scroll := clamp(c.Cursor()-inner/2, 0, c.maxScroll())
 	c.state.ScrollPos.Set(scroll)
 	c.scrollBar.touch()
@@ -114,11 +117,41 @@ func (c *Commits) Render() ranch.Element {
 	cursor := ranch.UseField(c.state.Cursor.Field())
 	scroll := ranch.UseField(c.state.ScrollPos.Field())
 	focus := ranch.UseField(c.layout.Focus.Field())
-	height := ranch.UseField(c.layout.Height.Field())
-	inner := panelInner(height)
+	height := ranch.UseField(c.layout.CommitsHeight.Field())
+	inner := max(height-2, 1)
 	rows := make([]ranch.Element, 0, len(items))
 	for i, commit := range items {
-		rows = append(rows, listRow(i, cursor, focus == state.FocusCommits, fmt.Sprintf("%s %s", commit.Hash, commit.Subject), false, c.onSelect))
+		marker := "  "
+		selected := focus == state.FocusCommits && cursor == i
+		if selected {
+			marker = "▸ "
+		}
+		color := ranch.ColorYellow
+		if commit.Pushed {
+			color = ranch.ColorGreen
+		}
+		style := ranch.TextStyle{Color: color}
+		boxStyle := ranch.BoxStyle{Flex: ranch.StyleFlexRow}
+		if selected {
+			boxStyle.Background = ranch.ColorHex(selectedBackground)
+			style.Bold = true
+		}
+		index := i
+		rows = append(rows, ranch.Box{
+			Style: boxStyle,
+			OnClick: func() {
+				if c.onSelect != nil {
+					c.onSelect(index)
+				}
+			},
+			Children: []ranch.Element{
+				ranch.Text{
+					Style:    style,
+					Child:    fmt.Sprintf("%s%s %s", marker, commit.Hash, commit.Subject),
+					Overflow: ranch.TextOverflowClip,
+				},
+			},
+		})
 	}
 	offset := clamp(scroll, 0, max(len(rows)-inner, 0))
 	hide := !ranch.UseField(c.scrollBar.visible.Field())

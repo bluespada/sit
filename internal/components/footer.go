@@ -73,12 +73,13 @@ func (f *Footer) Render() ranch.Element {
 	editing := ranch.UseField(f.state.Editing.Field())
 	draft := ranch.UseField(f.state.Draft.Field())
 	notice := ranch.UseField(f.state.Notice.Field())
+	focus := ranch.UseField(f.layout.Focus.Field())
 	width := ranch.UseField(f.layout.Width.Field())
 	var inner ranch.Element
 	if editing {
 		inner = commitInput(draft, f.onDraftChange)
 	} else {
-		inner = noticeRow(notice, width, f.onToggleHelp)
+		inner = noticeRow(notice, width, focus, f.onToggleHelp)
 	}
 	return ranch.Box{
 		Style: ranch.BoxStyle{
@@ -118,14 +119,25 @@ func commitInput(draft string, onDraftChange func(string)) ranch.Element {
 	}
 }
 
-func noticeRow(notice Notice, width int, onToggleHelp func()) ranch.Element {
+func paneHint(focus state.Focus) string {
+	switch focus {
+	case state.FocusBranches:
+		return "j/k move · enter checkout · tab panel"
+	case state.FocusCommits:
+		return "j/k move · J/K scroll diff · tab panel"
+	default:
+		return "space stage · d discard · c commit · tab panel"
+	}
+}
+
+func noticeRow(notice Notice, width int, focus state.Focus, onToggleHelp func()) ranch.Element {
 	text := notice.Text
 	leftStyle := ranch.TextStyle{Color: ranch.ColorGreen}
 	if notice.Error {
 		leftStyle.Color = ranch.ColorRed
 	}
 	if text == "" {
-		text = "space stage · c commit · tab panel"
+		text = paneHint(focus)
 		leftStyle = ranch.TextStyle{Color: ranch.ColorHex(hintColor)}
 	}
 	rightText := "? shortcuts"

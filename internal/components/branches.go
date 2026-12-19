@@ -47,6 +47,8 @@ func (b *Branches) Scope() ranch.Element { return b.scope }
 
 func (b *Branches) Items() []Branch { return b.state.Items.Get() }
 
+func (b *Branches) ItemsField() *ranch.Field[[]Branch] { return b.state.Items.Field() }
+
 func (b *Branches) Cursor() int { return b.state.Cursor.Get() }
 
 func (b *Branches) Selected() (Branch, bool) {
@@ -67,9 +69,10 @@ func (b *Branches) SetItems(items []Branch) {
 	b.state.ScrollPos.Set(clamp(b.state.ScrollPos.Get(), 0, b.maxScroll()))
 }
 
+func (b *Branches) innerHeight() int { return max(b.layout.BranchesHeight.Get()-2, 1) }
+
 func (b *Branches) maxScroll() int {
-	_, height := b.layout.Dimensions()
-	return max(len(b.Items())-panelInner(height), 0)
+	return max(len(b.Items())-b.innerHeight(), 0)
 }
 
 func (b *Branches) Select(index int) {
@@ -91,8 +94,7 @@ func (b *Branches) Jump(top bool) {
 }
 
 func (b *Branches) centerCursor() {
-	_, height := b.layout.Dimensions()
-	inner := panelInner(height)
+	inner := b.innerHeight()
 	cursor := b.Cursor()
 	scroll := clamp(cursor-inner/2, 0, b.maxScroll())
 	b.state.ScrollPos.Set(scroll)
@@ -114,8 +116,8 @@ func (b *Branches) Render() ranch.Element {
 	cursor := ranch.UseField(b.state.Cursor.Field())
 	scroll := ranch.UseField(b.state.ScrollPos.Field())
 	focus := ranch.UseField(b.layout.Focus.Field())
-	height := ranch.UseField(b.layout.Height.Field())
-	inner := panelInner(height)
+	height := ranch.UseField(b.layout.BranchesHeight.Field())
+	inner := max(height-2, 1)
 	rows := make([]ranch.Element, 0, len(items))
 	for i, branch := range items {
 		rows = append(rows, listRow(i, cursor, focus == state.FocusBranches, branch.Name, branch.Current, b.onSelect))

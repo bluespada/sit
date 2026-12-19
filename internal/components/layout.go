@@ -22,6 +22,22 @@ func panelHeight(height int) int { return max((bodyHeight(height)-2)/3, 3) }
 
 func panelInner(height int) int { return max(panelHeight(height)-2, 1) }
 
+func panelHeightFor(height, rows int) int {
+	return clamp(rows+2, 3, panelHeight(height))
+}
+
+func panelInnerFor(height, rows int) int {
+	return max(panelHeightFor(height, rows)-2, 1)
+}
+
+func SidebarHeights(bodyHeight, fileRows, branchRows, commitRows int) (files, branches, commits, spacer int) {
+	share := panelHeight(bodyHeight + 2)
+	branches = clamp(branchRows+2, 3, share)
+	commits = clamp(commitRows+2, 3, share)
+	files = max(bodyHeight-branches-commits, 3)
+	return files, branches, commits, 0
+}
+
 func clamp(v, lo, hi int) int {
 	if v < lo {
 		return lo

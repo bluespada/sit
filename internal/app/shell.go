@@ -28,14 +28,38 @@ func (a *App) Render() ranch.Element {
 		sidebarWidth = max(width-21, 10)
 	}
 	bodyHeight := max(height-2, 3)
+	changes := ranch.UseField(a.files.ChangesField())
+	branches := ranch.UseField(a.branches.ItemsField())
+	commits := ranch.UseField(a.commits.ItemsField())
+	filesH, branchesH, commitsH, spacerH := components.SidebarHeights(
+		bodyHeight,
+		components.FileRowCount(changes),
+		len(branches),
+		len(commits),
+	)
+	if a.layout.FilesHeight.Get() != filesH {
+		a.layout.FilesHeight.Set(filesH)
+	}
+	if a.layout.BranchesHeight.Get() != branchesH {
+		a.layout.BranchesHeight.Set(branchesH)
+	}
+	if a.layout.CommitsHeight.Get() != commitsH {
+		a.layout.CommitsHeight.Set(commitsH)
+	}
 
+	spacer := ranch.Box{
+		Style: ranch.BoxStyle{
+			Width:  sidebarWidth,
+			Height: spacerH,
+		},
+	}
 	sidebar := ranch.Box{
 		Style: ranch.BoxStyle{
 			Flex:   ranch.StyleFlexCol,
 			Width:  sidebarWidth,
 			Height: bodyHeight,
 		},
-		Children: []ranch.Element{a.files.Scope(), a.branches.Scope(), a.commits.Scope()},
+		Children: []ranch.Element{a.files.Scope(), spacer, a.branches.Scope(), a.commits.Scope()},
 	}
 	body := ranch.Box{
 		Style: ranch.BoxStyle{

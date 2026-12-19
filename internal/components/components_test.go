@@ -238,6 +238,44 @@ func TestBranchesRenderShouldShowCurrentAndMove(t *testing.T) {
 	}
 }
 
+func TestCommitsRenderShouldColorPushedGreenAndUnpushedYellow(t *testing.T) {
+	layout := state.NewLayout()
+	layout.Focus.Set(state.FocusCommits)
+	commits := NewCommits(layout, nil, nil)
+	commits.SetItems([]Commit{{Hash: "c1", Subject: "first", Pushed: false}, {Hash: "c2", Subject: "second", Pushed: true}})
+
+	tree := commits.Render()
+	if got := rendered(tree); !strings.Contains(got, "c1 first") || !strings.Contains(got, "c2 second") {
+		t.Fatalf("commit rows missing:\n%s", got)
+	}
+	unpushed, ok := rowColorOf(tree, "c1 first")
+	if !ok || unpushed != ranch.ColorYellow {
+		t.Fatalf("unpushed color = %v/%v, want yellow", unpushed, ok)
+	}
+	pushed, ok := rowColorOf(tree, "c2 second")
+	if !ok || pushed != ranch.ColorGreen {
+		t.Fatalf("pushed color = %v/%v, want green", pushed, ok)
+	}
+}
+
+func rowColorOf(e ranch.Element, text string) (ranch.Color, bool) {
+	switch v := e.(type) {
+	case ranch.ScrollView:
+		return rowColorOf(v.Child, text)
+	case ranch.Box:
+		for _, child := range v.Children {
+			if got, ok := rowColorOf(child, text); ok {
+				return got, true
+			}
+		}
+	case ranch.Text:
+		if strings.Contains(v.Child, text) {
+			return v.Style.Color, true
+		}
+	}
+	return 0, false
+}
+
 func TestCommitsRenderShouldShowRows(t *testing.T) {
 	layout := state.NewLayout()
 	layout.Focus.Set(state.FocusCommits)
@@ -313,6 +351,26 @@ func TestFooterRenderShouldShowNoticeOrInput(t *testing.T) {
 	}
 }
 
+func TestFooterRenderShouldShowPaneHint(t *testing.T) {
+	layout := state.NewLayout()
+	footer := NewFooter(layout, nil, nil)
+
+	layout.Focus.Set(state.FocusBranches)
+	if got := rendered(footer.Render()); !strings.Contains(got, "enter checkout") {
+		t.Fatalf("branches hint missing:\n%s", got)
+	}
+
+	layout.Focus.Set(state.FocusCommits)
+	if got := rendered(footer.Render()); !strings.Contains(got, "scroll diff") {
+		t.Fatalf("commits hint missing:\n%s", got)
+	}
+
+	layout.Focus.Set(state.FocusFiles)
+	if got := rendered(footer.Render()); !strings.Contains(got, "d discard") {
+		t.Fatalf("files hint missing:\n%s", got)
+	}
+}
+
 func TestHeaderRenderShouldShowHeadAndSync(t *testing.T) {
 	header := NewHeader(state.NewLayout())
 	header.Set(HeaderInfo{RepoName: "demo", Branch: "main", Head: "abc1234", Upstream: "origin/main", Ahead: 2})
@@ -338,6 +396,65 @@ func TestMenuRenderShouldShowOptionsAndCursor(t *testing.T) {
 			t.Fatalf("menu missing %q:\n%s", want, got)
 		}
 	}
+}
+
+func TestSidebarHeightsShouldFillGapWithFilesAndSnapBottomPanels(t *testing.T) {
+	files, branches, commits, spacer := SidebarHeights(28, 3, 1, 1)
+
+	if branches != 3 || commits != 3 {
+		t.Fatalf("small panels = %d/%d, want 3/3", branches, commits)
+	}
+	if files != 22 {
+		t.Fatalf("files height = %d, want remaining 22", files)
+	}
+	if spacer != 0 {
+		t.Fatalf("spacer = %d, want 0", spacer)
+	}
+	if files+branches+commits != 28 {
+		t.Fatalf("total = %d, want body 28", files+branches+commits)
+	}
+}
+
+func TestSidebarHeightsShouldKeepBottomPanelsVisibleWithTallFiles(t *testing.T) {
+	files, branches, commits, spacer := SidebarHeights(28, 40, 1, 1)
+
+	if files != 22 {
+		t.Fatalf("files height = %d, want remaining 22", files)
+	}
+	if branches != 3 || commits != 3 || spacer != 0 {
+		t.Fatalf("branches/commits/spacer = %d/%d/%d, want 3/3/0", branches, commits, spacer)
+	}
+}
+
+func TestPanelShouldShrinkToContent(t *testing.T) {
+	layout := state.NewLayout()
+	layout.BranchesHeight.Set(3)
+	branches := NewBranches(layout, nil, nil)
+	branches.SetItems([]Branch{{Name: "main", Current: true}})
+
+	box, ok := findPanelBox(branches.Render())
+	if !ok {
+		t.Fatal("no panel box found")
+	}
+	if box.Style.Height != 3 {
+		t.Fatalf("panel height = %d, want 3 (one row plus border)", box.Style.Height)
+	}
+}
+
+func findPanelBox(e ranch.Element) (ranch.Box, bool) {
+	box, ok := e.(ranch.Box)
+	if !ok {
+		return ranch.Box{}, false
+	}
+	if box.Style.Border != nil {
+		return box, true
+	}
+	for _, child := range box.Children {
+		if found, ok := findPanelBox(child); ok {
+			return found, true
+		}
+	}
+	return ranch.Box{}, false
 }
 
 func TestHelpModalShouldListShortcuts(t *testing.T) {

@@ -47,6 +47,8 @@ func (f *Files) Scope() ranch.Element { return f.scope }
 
 func (f *Files) Changes() []git.Change { return f.state.Changes.Get() }
 
+func (f *Files) ChangesField() *ranch.Field[[]git.Change] { return f.state.Changes.Field() }
+
 func (f *Files) Cursor() int { return f.state.Cursor.Get() }
 
 func (f *Files) Selected() (git.Change, bool) {
@@ -74,7 +76,7 @@ func (f *Files) SetChanges(changes []git.Change) {
 	}
 	f.state.Changes.Set(ordered)
 	f.state.Cursor.Set(clamp(f.state.Cursor.Get(), 0, max(len(ordered)-1, 0)))
-	f.state.ScrollPos.Set(clamp(f.state.ScrollPos.Get(), 0, f.maxScroll(len(ordered))))
+	f.state.ScrollPos.Set(clamp(f.state.ScrollPos.Get(), 0, f.maxScroll(ordered)))
 }
 
 func OrderChanges(changes []git.Change) []git.Change {
@@ -114,17 +116,17 @@ func (f *Files) Jump(top bool) {
 	f.centerCursor()
 }
 
-func (f *Files) maxScroll(changeCount int) int {
-	_, height := f.layout.Dimensions()
-	_, total := fileRowPositions(make([]git.Change, changeCount), 0)
-	return max(total-panelInner(height), 0)
+func (f *Files) innerHeight() int { return max(f.layout.FilesHeight.Get()-2, 1) }
+
+func (f *Files) maxScroll(changes []git.Change) int {
+	_, total := fileRowPositions(changes, 0)
+	return max(total-f.innerHeight(), 0)
 }
 
 func (f *Files) centerCursor() {
 	changes := f.Changes()
 	cursorRow, total := fileRowPositions(changes, f.Cursor())
-	_, height := f.layout.Dimensions()
-	inner := panelInner(height)
+	inner := f.innerHeight()
 	scroll := clamp(cursorRow-inner/2, 0, max(total-inner, 0))
 	f.state.ScrollPos.Set(scroll)
 	f.scrollBar.touch()
@@ -132,18 +134,16 @@ func (f *Files) centerCursor() {
 
 func (f *Files) Scroll(delta int) {
 	changes := f.Changes()
-	_, height := f.layout.Dimensions()
 	_, total := fileRowPositions(changes, 0)
-	maxOffset := max(total-panelInner(height), 0)
+	maxOffset := max(total-f.innerHeight(), 0)
 	f.state.ScrollPos.Set(clamp(f.state.ScrollPos.Get()+delta, 0, maxOffset))
 	f.scrollBar.touch()
 }
 
 func (f *Files) ScrollTo(fraction float64) {
 	changes := f.Changes()
-	_, height := f.layout.Dimensions()
 	_, total := fileRowPositions(changes, 0)
-	f.state.ScrollPos.Set(scrollToFraction(fraction, max(total-panelInner(height), 0)))
+	f.state.ScrollPos.Set(scrollToFraction(fraction, max(total-f.innerHeight(), 0)))
 	f.scrollBar.touch()
 }
 
@@ -152,9 +152,9 @@ func (f *Files) Render() ranch.Element {
 	cursor := ranch.UseField(f.state.Cursor.Field())
 	scroll := ranch.UseField(f.state.ScrollPos.Field())
 	focus := ranch.UseField(f.layout.Focus.Field())
-	height := ranch.UseField(f.layout.Height.Field())
-	inner := panelInner(height)
+	height := ranch.UseField(f.layout.FilesHeight.Field())
 	rows := fileRows(changes, cursor, focus == state.FocusFiles, f.onSelect)
+	inner := max(height-2, 1)
 	offset := clamp(scroll, 0, max(len(rows)-inner, 0))
 	hide := !ranch.UseField(f.scrollBar.visible.Field())
 	return panel(state.FocusFiles, focus, focus == state.FocusFiles, rows, offset, inner, height, hide, f.Scroll, f.ScrollTo, f.onResize)
@@ -178,7 +178,7 @@ func panel(
 	}
 	return ranch.Box{
 		Style: ranch.BoxStyle{
-			Height: panelHeight(height),
+			Height: height,
 			Border: border,
 			Color:  color,
 		},
@@ -276,6 +276,11 @@ func fileRows(changes []git.Change, cursor int, focused bool, onSelect func(int)
 		renderPathTree(buildPathTree(changes, indices), 0, changes, cursor, focused, onSelect, &rows)
 	}
 	return rows
+}
+
+func FileRowCount(changes []git.Change) int {
+	_, total := fileRowPositions(changes, 0)
+	return total
 }
 
 func fileRowPositions(changes []git.Change, cursor int) (cursorRow, total int) {
