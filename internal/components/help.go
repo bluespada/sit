@@ -6,34 +6,52 @@ import (
 
 var helpBackground = "#1F2233"
 
-var shortcuts = [][2]string{
-	{"j / k, ↑ / ↓", "move selection"},
-	{"g / G", "first / last row"},
-	{"tab / shift+tab", "next / previous panel"},
-	{"1 / 2 / 3", "focus files / branches / commits"},
-	{"space", "stage or unstage selected or marked files"},
-	{"x", "mark file for a batch action"},
-	{"shift+↑ / shift+↓", "mark a range of files"},
-	{"enter", "checkout branch or commit message"},
-	{"d", "discard options for selected or marked files"},
-	{"c", "commit staged changes"},
-	{"A", "amend the last commit"},
-	{"b", "branch menu"},
-	{"f / p / P", "fetch / push / pull"},
-	{"s", "stash menu"},
-	{"m", "resolve merge conflicts"},
-	{"u", "undo the last action via reflog"},
-	{"/", "filter commits"},
-	{"v", "line staging mode"},
-	{"R", "review mode"},
-	{"esc", "cancel input, clear marks, or clear notice"},
-	{"r", "refresh repository"},
-	{"J / K, pgdn / pgup", "scroll diff preview"},
-	{"[ / ]", "resize sidebar"},
-	{"q", "quit"},
+type shortcut struct {
+	key   string
+	desc  string
+	scope string
 }
 
-type HelpModal struct{}
+var shortcuts = []shortcut{
+	{"j / k, ↑ / ↓", "move selection", "global"},
+	{"g / G", "first / last row", "global"},
+	{"tab / shift+tab", "next / previous panel", "global"},
+	{"1 / 2 / 3", "focus files / branches / commits", "global"},
+	{"z", "expand or restore focused panel", "global"},
+	{"ctrl+s c r", "review mode (alias R)", "global"},
+	{"ctrl+s c c", "commit staged changes (alias c)", "global"},
+	{"ctrl+s a", "stage or unstage (alias space)", "global"},
+	{"ctrl+s f/p/P", "fetch / push / pull", "global"},
+	{"u / ctrl+s z", "undo commit / last action, keep changes staged", "global"},
+	{"esc", "cancel input, clear marks, or clear notice", "global"},
+	{"r", "refresh repository", "global"},
+	{"J / K", "scroll diff preview", "global"},
+	{"[ / ]", "resize sidebar", "global"},
+	{"q", "quit", "global"},
+	{"space", "stage or unstage file, marked files, or whole folder", "files"},
+	{"enter", "collapse or expand folder", "files"},
+	{"x", "mark file for a batch action", "files"},
+	{"shift+x", "reset review for file, folder, or /", "files"},
+	{"shift+↑ / shift+↓", "mark a range of files", "files"},
+	{"d", "discard options for selected or marked files", "files"},
+	{"A", "amend the last commit", "files"},
+	{"/", "filter commits", "global"},
+	{"enter", "checkout branch", "branches"},
+	{"b", "branch menu", "branches"},
+	{"f / p / P", "fetch / push / pull", "branches"},
+	{"s", "stash menu", "branches"},
+	{"v", "line staging mode", "line"},
+	{"j / k, v", "move cursor and select a block", "review"},
+	{"c", "comment on line or block", "review"},
+	{"t / r", "cycle severity / status", "review"},
+	{"n / p", "next / previous comment", "review"},
+	{"V / i / e / y / w", "verdict / summary / export / copy / save", "review"},
+	{"x / X", "delete comment block / reset review (file, folder, /)", "review"},
+}
+
+type HelpModal struct {
+	Context string
+}
 
 func (HelpModal) OnKey(key ranch.Key) bool {
 	if isModalEscape(key) {
@@ -50,9 +68,21 @@ func (HelpModal) OnKey(key ranch.Key) bool {
 	return true
 }
 
-func (HelpModal) Render() ranch.Element {
-	rows := make([]ranch.Element, 0, len(shortcuts)+1)
+func (h HelpModal) Render() ranch.Element {
+	rows := make([]ranch.Element, 0, len(shortcuts)+2)
+	if h.Context != "" {
+		rows = append(rows, ranch.Text{
+			Style: clipped(ranch.TextStyle{Bold: true, Color: ranch.ColorCyan}),
+			Child: "context: " + h.Context,
+		})
+	}
 	for _, sc := range shortcuts {
+		if h.Context != "" && sc.scope != "global" && sc.scope != h.Context {
+			continue
+		}
+		if h.Context == "" && sc.scope != "global" {
+			continue
+		}
 		rows = append(rows, ranch.Box{
 			Style: ranch.BoxStyle{
 				Flex: ranch.StyleFlexRow,
@@ -61,11 +91,11 @@ func (HelpModal) Render() ranch.Element {
 			Children: []ranch.Element{
 				ranch.Text{
 					Style: clipped(ranch.TextStyle{Bold: true, Color: ranch.ColorYellow}),
-					Child: sc[0],
+					Child: sc.key,
 				},
 				ranch.Text{
 					Style: clipped(ranch.TextStyle{Color: ranch.ColorHex(defaultFg)}),
-					Child: sc[1],
+					Child: sc.desc,
 				},
 			},
 		})
@@ -77,7 +107,7 @@ func (HelpModal) Render() ranch.Element {
 	return ranch.Box{
 		Style: ranch.BoxStyle{
 			Flex:       ranch.StyleFlexCol,
-			Width:      52,
+			Width:      modalWidth(56),
 			Padding:    ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			Border:     ranch.BorderOutline{BorderLabel: "Keybindings", Variant: ranch.BorderVariantRounded},
 			Color:      ranch.ColorCyan,
@@ -85,4 +115,12 @@ func (HelpModal) Render() ranch.Element {
 		},
 		Children: rows,
 	}
+}
+
+func modalWidth(preferred int) int {
+	size := ranch.TerminalSize()
+	if size.Width <= 0 {
+		return preferred
+	}
+	return min(preferred, max(size.Width-4, 20))
 }

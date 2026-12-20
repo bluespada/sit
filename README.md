@@ -7,10 +7,29 @@ A terminal UI for reviewing git changes and code, written in Go with
 
 ## Features
 
-- Header bar with repository name, branch, short HEAD hash, and upstream sync
-  state (ahead/behind).
+- Commits render a connected lane graph built from parent topology like
+  lazygit: default box symbols `○` commit, `◎` merge with `│ ╭ ╮ ╰ ╯ ─`
+  connectors, and lazygit's branch-drawing glyphs (connected circle + lines)
+  on kitty/ghostty, colored per lane. Hash is green pushed / yellow unpushed,
+  subject in the default foreground; Branches color only the current `*`
+  marker green and keep branch names in the default foreground.
+- Header bar with the branch pill, short HEAD hash, upstream sync state
+  (ahead/behind) with symbols, and staged/unstaged/untracked counts.
+- Status bar with a focus/mode chip (`FILES`, `BRANCHES`, `COMMITS`, `STAGE`,
+  `REVIEW`, `LEADER ctrl+s`), contextual key hints derived from the keymap,
+  and symbol-prefixed notices.
+- Panel titles carry counts and a `▸` focus marker on the focused panel.
 - Resizable sidebar with a file tree of staged, unstaged, and untracked
-  changes, plus branches and recent commits pinned to the bottom.
+  changes, plus branches and recent commits pinned to the bottom. Below 80
+  columns the sidebar collapses and the preview takes the full width; `z`
+  expands the focused panel on any width.
+- Diff preview with an old/new line-number gutter, wrap markers on wrapped
+  rows, panel title stats (`+n −n`), and an image indicator.
+- Files rows color only the status code, not the filename; the code gains an
+  `R` prefix when the file has review comments (`RM`, `R?`, `RA`, `RD`) and is
+  red with open blockers, yellow with open comments, green when settled. No
+  extra badge symbol is drawn. In the diff, a comment run gets one grouped
+  `● ` marker (`● n ` for several comments) instead of one per line.
 - Multi-select in the files panel: mark files with `x` or a range with
   `shift+↑/↓`, then stage, unstage, discard, or preview the set in one action.
 - Branch management (create, rename, merge, delete), fetch/pull/push, stash
@@ -57,16 +76,33 @@ Flags:
 
 ## Keys
 
+Leader (`ctrl+s`, remappable with `leader` in config): `ctrl+s` alone does
+nothing; the next key completes the command. A pending leader shows in the
+status bar with its valid continuations, `esc` or any unknown key cancels, and
+it times out after 800 ms. Every chord has a single-key alias.
+
+- `ctrl+s c r`: review mode (alias `R`)
+- `ctrl+s c c`: commit staged changes (alias `c`)
+- `ctrl+s a`: stage or unstage selected or marked files (alias `space`)
+- `ctrl+s d`: discard menu (alias `d`)
+- `ctrl+s b`: branch menu (alias `b`)
+- `ctrl+s s`: stash menu (alias `s`)
+- `ctrl+s f` / `p` / `P`: fetch / push / pull
+- `ctrl+s m`: resolve merge conflicts (alias `m`)
+- `ctrl+s z`: undo via reflog (alias `u`)
+
 Files panel:
 
-- `space` or `enter`: stage or unstage the selected file, or every marked file
-  when any are marked.
+- `space`: stage or unstage the selected file, every marked file when any are
+  marked, or every change under a folder (or `/`) when a folder is selected.
+- `enter`: collapse or expand the selected folder.
 - `x`: mark or unmark the selected file.
 - `shift+↑` / `shift+↓`: mark a range from the cursor.
 - `d`: open the discard menu (delete untracked file, unstage, discard unstaged
   or staged changes), or discard/unstage the marked set.
-- `c`: commit staged changes (opens the commit input; `enter` commits, `esc`
-  cancels).
+- `c`: commit staged changes in a popup with a required `Summary` and an
+  optional multi-line `Description`; `tab` switches fields, `enter` on Summary
+  or `ctrl+enter` commits, `esc` cancels.
 - `A`: amend the last commit, prefilled with its message.
 - `v`: line staging mode (see below).
 
@@ -77,9 +113,10 @@ Every panel:
 - `tab`/`shift+tab` or `1`/`2`/`3`: switch panels.
 - `r`: refresh repository state.
 - `[`/`]`: resize the sidebar.
+- `z`: expand the focused panel to the full body, or restore the layout.
 - `J`/`K` or PgUp/PgDn: scroll the diff preview.
 - `R`: enter review mode (see below).
-- `?`: open keybind help.
+- `?`: open keybind help for the focused panel or mode.
 - `q` or `ctrl+c`: quit.
 - `esc`: cancel the commit input, clear marks, or dismiss a notice (and close
   the active popup).
@@ -94,7 +131,11 @@ Repository:
 - `f` / `p` / `P`: fetch / push / pull.
 - `s`: stash menu: push with a message, pop, or drop any listed stash.
 - `m`: resolve merge conflicts, ours or theirs per block.
-- `u`: undo the last action by resetting to the previous reflog entry.
+- `u` on the Commits panel: uncommit the selected commit with `git reset
+  --soft` to its parent; the index and working tree are kept, so the commit's
+  changes (and any newer commits) come back staged. Elsewhere `u` undoes the
+  last action by moving HEAD to the previous reflog entry with `git reset
+  --soft`.
 - `/`: filter commits by hash or subject substring.
 
 Line staging mode (`v`):
@@ -108,7 +149,8 @@ Line staging mode (`v`):
 
 Review mode (`R`):
 
-- `j`/`k`, `v`: move the line cursor and select a block.
+- `j`/`k`, `v`: move the line cursor and select a block (ranges cover added,
+  removed, and context lines; `v` again clears the selection).
 - `c`: add a comment on the cursor line or selected block.
 - `t`: cycle severity (`blocker`, `major`, `minor`, `nit`).
 - `r`: cycle status (`open`, `resolved`, `wontfix`).
@@ -118,6 +160,10 @@ Review mode (`R`):
 - `e`: export the unified diff with inline comments.
 - `y`: copy the review in bracket form to the clipboard (OSC 52).
 - `w`: save `.git/review.sit` (comments also autosave on change).
+- `x`: delete the comment block under the cursor (with its replies).
+- `X`: reset the review for the selected Files row after a confirmation: a
+  file clears its comments, a folder clears every comment under it, and `/`
+  clears all comments and the verdict.
 - `esc`: leave review mode.
 
 While any `blocker` comment is open, staging that file and committing are
@@ -129,31 +175,43 @@ refused until it is resolved or marked `wontfix`.
 
 ```json
 {
+  "leader": "ctrl+s",
+  "graph": "auto",
   "theme": {
     "added_bg": "#1F3A2D",
     "removed_bg": "#3A2126",
-    "selected_bg": "#2A2D3A"
+    "selected_bg": "#2A2D3A",
+    "marked_bg": "#2E5A44"
   },
   "keys": {
-    "stage": "enter"
+    "stage": "ctrl+s a"
   }
 }
 ```
 
+`graph` selects the commit graph glyphs: `auto` (default, branch-drawing on
+kitty/ghostty), `branch` (force the connected branch-drawing glyphs), or `box`
+(force the plain `○ ◎ │ ─` symbols).
+
+`leader` remaps the prefix used by every chord binding (`"leader": "ctrl+space"`
+makes `ctrl+s c c` become `ctrl+space c c`). Key specs may be key sequences:
+whitespace-separated keys, each a rune or a name, optionally prefixed with
+`shift+`, `ctrl+`, or `alt+`.
+
 Theme keys: `default_fg`, `header_dim`, `hunk`, `hash`, `added`, `removed`,
 `added_bg`, `removed_bg`, `cursor_bg`, `picked_bg`, `selected_bg`,
-`footer_bg`, `hint`, `header_bg`, `help_bg`.
+`marked_bg`, `footer_bg`, `hint`, `header_bg`, `help_bg`.
 
 Key overrides replace an action's default keys. Actions: `down`, `up`, `top`,
 `bottom`, `panel_next`, `panel_prev`, `focus_files`, `focus_branches`,
 `focus_commits`, `stage`, `commit`, `enter`, `escape`, `quit`, `refresh`,
 `discard`, `mark`, `branch_menu`, `fetch`, `push`, `pull`, `stash`,
 `line_mode`, `review_mode`, `amend`, `undo`, `conflicts`, `filter`,
-`sidebar_shrink`, `sidebar_grow`, `help`, `preview_down`, `preview_up`,
-`range_down`, `range_up`. Key specs use a single rune or a name (`enter`,
-`esc`, `tab`, `space`, `up`, `down`, `left`, `right`, `home`, `end`, `pgup`,
-`pgdown`, `backspace`, `delete`), optionally prefixed with `shift+`, `ctrl+`,
-or `alt+`.
+`sidebar_shrink`, `sidebar_grow`, `expand_panel`, `help`, `preview_down`,
+`preview_up`, `range_down`, `range_up`. Key specs use a single rune or a name
+(`enter`, `esc`, `tab`, `space`, `up`, `down`, `left`, `right`, `home`, `end`,
+`pgup`, `pgdown`, `backspace`, `delete`), optionally prefixed with `shift+`,
+`ctrl+`, or `alt+`.
 
 ## Review mode
 

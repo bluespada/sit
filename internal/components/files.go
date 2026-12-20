@@ -16,6 +16,12 @@ var (
 	markedBackground   = "#2E5A44"
 )
 
+type ReviewBadge struct {
+	Total    int
+	Open     int
+	Blockers int
+}
+
 type FilesState struct {
 	Changes   *ranch.Store[[]git.Change]
 	Cursor    *ranch.Store[int]
@@ -23,6 +29,7 @@ type FilesState struct {
 	Collapsed *ranch.Store[map[string]bool]
 	Marks     *ranch.Store[map[string]bool]
 	Anchor    *ranch.Store[int]
+	Review    *ranch.Store[map[string]ReviewBadge]
 }
 
 type Files struct {
@@ -48,6 +55,7 @@ func NewFiles(layout *state.Layout, onSelect func()) *Files {
 			Collapsed: ranch.NewStore(map[string]bool{}),
 			Marks:     ranch.NewStore(map[string]bool{}),
 			Anchor:    ranch.NewStore(-1),
+			Review:    ranch.NewStore(map[string]ReviewBadge{}),
 		},
 	}
 }
@@ -57,6 +65,13 @@ func (f *Files) Changes() []git.Change { return f.state.Changes.Get() }
 func (f *Files) ChangesStore() *ranch.Store[[]git.Change] { return f.state.Changes }
 
 func (f *Files) CollapsedStore() *ranch.Store[map[string]bool] { return f.state.Collapsed }
+
+func (f *Files) SetReviewBadges(badges map[string]ReviewBadge) {
+	if len(badges) == 0 && len(f.state.Review.Get()) == 0 {
+		return
+	}
+	f.state.Review.Set(badges)
+}
 
 func (f *Files) Cursor() int { return f.state.Cursor.Get() }
 
@@ -279,12 +294,17 @@ func (f *Files) Render() ranch.Element {
 	cursor := f.state.Cursor.Use()
 	collapsed := f.state.Collapsed.Use()
 	marks := f.state.Marks.Use()
+	review := f.state.Review.Use()
 	focus := f.layout.Focus.Use()
 	height := f.layout.FilesHeight.Use()
 	rows := buildFileRows(changes, collapsed)
+	elements := fileRowElements(rows, cursor, focus == state.FocusFiles, f, collapsed, marks, review)
+	if len(changes) == 0 {
+		elements = []ranch.Element{ranch.Text{Style: ranch.TextStyle{Dim: true, Color: ranch.ColorBrightBlack}, Child: "Working tree clean"}}
+	}
 	return ranch.Box{
 		Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol},
-		Children: []ranch.Element{panel(state.FocusFiles, focus == state.FocusFiles, fileRowElements(rows, cursor, focus == state.FocusFiles, f, collapsed, marks), height, f.state.ScrollPos)},
+		Children: []ranch.Element{panel(state.FocusFiles, focus == state.FocusFiles, fmt.Sprintf("Files · %d", len(changes)), elements, height, f.state.ScrollPos)},
 	}
 }
 
@@ -346,7 +366,7 @@ func buildFileRows(changes []git.Change, collapsed map[string]bool) []fileRow {
 	return rows
 }
 
-func fileRowElements(rows []fileRow, cursor int, focused bool, f *Files, collapsed map[string]bool, marks map[string]bool) []ranch.Element {
+func fileRowElements(rows []fileRow, cursor int, focused bool, f *Files, collapsed map[string]bool, marks map[string]bool, review map[string]ReviewBadge) []ranch.Element {
 	out := make([]ranch.Element, 0, len(rows))
 	for i, row := range rows {
 		selected := focused && cursor == i
@@ -354,7 +374,7 @@ func fileRowElements(rows []fileRow, cursor int, focused bool, f *Files, collaps
 			out = append(out, dirRow(row, selected, i, collapsed[row.path], f))
 			continue
 		}
-		out = append(out, changeRowFor(row, selected, i, marks[row.path], f))
+		out = append(out, changeRowFor(row, selected, i, marks[row.path], review[row.path], f))
 	}
 	return out
 }
@@ -392,28 +412,34 @@ func dirRow(row fileRow, selected bool, sel int, isCollapsed bool, f *Files) ran
 	}
 }
 
-func changeRowFor(row fileRow, selected bool, sel int, marked bool, f *Files) ranch.Element {
+func changeRowFor(row fileRow, selected bool, sel int, marked bool, badge ReviewBadge, f *Files) ranch.Element {
 	marker := "  "
 	if selected {
 		marker = "▸ "
 	}
-	label := fmt.Sprintf("%s%s%s %s", indent(row.depth), marker, codeText(row.change.Code), row.name)
-	style := changeStyle(row.change)
+	codeStyle := fileCodeStyle(row.change, badge)
+	nameStyle := ranch.TextStyle{Color: ranch.ColorHex(defaultFg)}
 	boxStyle := ranch.BoxStyle{Flex: ranch.StyleFlexRow}
 	if marked {
 		boxStyle.Background = ranch.ColorHex(markedBackground)
-		style = ranch.TextStyle{Color: ranch.ColorDefault}
+		codeStyle = ranch.TextStyle{Color: ranch.ColorDefault}
+		nameStyle = ranch.TextStyle{Color: ranch.ColorDefault}
 	}
 	if selected {
 		if !marked {
 			boxStyle.Background = ranch.ColorHex(selectedBackground)
 		}
-		style.Bold = true
-		if style.Dim {
-			style.Dim = false
-			style.Color = ranch.ColorDefault
+		codeStyle.Bold = true
+		nameStyle.Bold = true
+		if codeStyle.Dim {
+			codeStyle.Dim = false
+			codeStyle.Color = ranch.ColorDefault
 		}
 	}
+	return fileRowCells(f, sel, boxStyle, indent(row.depth)+marker+rowCode(row.change.Code, badge), row.name, codeStyle, nameStyle)
+}
+
+func fileRowCells(f *Files, sel int, boxStyle ranch.BoxStyle, code, name string, codeStyle, nameStyle ranch.TextStyle) ranch.Element {
 	return ranch.Box{
 		Style: boxStyle,
 		OnClick: func() {
@@ -423,13 +449,47 @@ func changeRowFor(row fileRow, selected bool, sel int, marked bool, f *Files) ra
 			}
 		},
 		Children: []ranch.Element{
-			ranch.Text{Style: clipped(style), Child: label},
+			ranch.Text{Style: clipped(codeStyle), Child: code},
+			ranch.Text{Style: clipped(nameStyle), Child: " " + name},
 		},
 	}
 }
 
-func panel(focus state.Focus, focused bool, rows []ranch.Element, height int, offset *ranch.Store[int]) ranch.Element {
-	border := ranch.BorderOutline{BorderLabel: focus.Title(), Variant: ranch.BorderVariantRounded}
+func fileCodeStyle(c git.Change, badge ReviewBadge) ranch.TextStyle {
+	if badge.Total > 0 {
+		switch {
+		case badge.Blockers > 0:
+			return ranch.TextStyle{Color: ranch.ColorRed, Bold: true}
+		case badge.Open > 0:
+			return ranch.TextStyle{Color: ranch.ColorYellow, Bold: true}
+		default:
+			return ranch.TextStyle{Color: ranch.ColorGreen, Bold: true}
+		}
+	}
+	if c.Code == '?' {
+		return ranch.TextStyle{Dim: true, Color: ranch.ColorBrightBlack}
+	}
+	return ranch.TextStyle{Color: codeColor(c)}
+}
+
+func rowCode(code byte, badge ReviewBadge) string {
+	if badge.Total == 0 {
+		return codeText(code)
+	}
+	if code == '?' {
+		return "R?"
+	}
+	return "R" + codeText(code)
+}
+
+func panel(focus state.Focus, focused bool, label string, rows []ranch.Element, height int, offset *ranch.Store[int]) ranch.Element {
+	if label == "" {
+		label = focus.Title()
+	}
+	if focused {
+		label = "▸ " + label
+	}
+	border := ranch.BorderOutline{BorderLabel: label, Variant: ranch.BorderVariantRounded}
 	color := ranch.ColorBrightBlack
 	if focused {
 		color = ranch.ColorCyan
@@ -494,13 +554,6 @@ func buildPathTree(changes []git.Change, indices []int) []*treeNode {
 
 func FileRowCount(changes []git.Change, collapsed map[string]bool) int {
 	return len(buildFileRows(changes, collapsed))
-}
-
-func changeStyle(c git.Change) ranch.TextStyle {
-	if c.Code == '?' {
-		return ranch.TextStyle{Dim: true, Color: ranch.ColorBrightBlack}
-	}
-	return ranch.TextStyle{Color: codeColor(c)}
 }
 
 func codeColor(c git.Change) ranch.Color {

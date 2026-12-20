@@ -50,6 +50,7 @@ type Layout struct {
 	CommitsHeight  *ranch.Store[int]
 	Width          *ranch.Store[int]
 	Height         *ranch.Store[int]
+	Expanded       *ranch.Store[bool]
 }
 
 func NewLayout() *Layout {
@@ -61,6 +62,7 @@ func NewLayout() *Layout {
 		CommitsHeight:  ranch.NewStore(8),
 		Width:          ranch.NewStore(100),
 		Height:         ranch.NewStore(30),
+		Expanded:       ranch.NewStore(false),
 	}
 }
 

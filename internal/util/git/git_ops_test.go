@@ -132,7 +132,8 @@ func TestOpsShouldPassExpectedArgs(t *testing.T) {
 		{"fetch", func(r *Runner) error { return r.Fetch() }, "fetch"},
 		{"pull", func(r *Runner) error { return r.Pull() }, "pull"},
 		{"push", func(r *Runner) error { return r.Push() }, "push"},
-		{"reset", func(r *Runner) error { return r.ResetHard("old0000") }, "reset --hard old0000"},
+		{"reset", func(r *Runner) error { return r.ResetSoft("old0000") }, "reset --soft old0000"},
+		{"parent", func(r *Runner) error { _, err := r.CommitParent("abc"); return err }, "rev-parse --verify abc^"},
 		{"amend", func(r *Runner) error { return r.AmendCommit("msg") }, "commit --amend -m msg"},
 		{"stashpop", func(r *Runner) error { return r.StashPop("stash@{0}") }, "stash pop stash@{0}"},
 		{"stashdrop", func(r *Runner) error { return r.StashDrop("stash@{0}") }, "stash drop stash@{0}"},
@@ -178,8 +179,8 @@ func TestParseReflogShouldSplitHashAndSubject(t *testing.T) {
 }
 
 func TestParseGraphLogShouldSplitGraphHashSubjectAndRefs(t *testing.T) {
-	out := "* abc1234\x00Fix parser\x00HEAD -> main, origin/main\n" +
-		"| * def5678\x00Add tests\x00\n" +
+	out := "* abc1234\x00Fix parser\x00HEAD -> main, origin/main\x00parent1\n" +
+		"| * def5678\x00Add tests\x00\x00parent1 parent2\n" +
 		"|/\n"
 
 	got := parseGraphLog(out)
@@ -187,10 +188,10 @@ func TestParseGraphLogShouldSplitGraphHashSubjectAndRefs(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("commits = %d, want 2", len(got))
 	}
-	if got[0].Hash != "abc1234" || got[0].Subject != "Fix parser (HEAD -> main, origin/main)" || got[0].Graph != "* " {
+	if got[0].Hash != "abc1234" || got[0].Subject != "Fix parser (HEAD -> main, origin/main)" || got[0].Graph != "* " || got[0].Merge {
 		t.Fatalf("first = %+v", got[0])
 	}
-	if got[1].Hash != "def5678" || got[1].Subject != "Add tests" || got[1].Graph != "| * " {
+	if got[1].Hash != "def5678" || got[1].Subject != "Add tests" || got[1].Graph != "| * " || !got[1].Merge {
 		t.Fatalf("second = %+v", got[1])
 	}
 }
@@ -203,7 +204,7 @@ func TestLogGraphShouldRequestGraphFormat(t *testing.T) {
 	}
 
 	got := strings.Join(*args, " ")
-	if !strings.Contains(got, "--graph") || !strings.Contains(got, "--format=%h%x00%s%x00%D") || !strings.Contains(got, "-n 10") {
+	if !strings.Contains(got, "--graph") || !strings.Contains(got, "--format=%h%x00%s%x00%D%x00%p") || !strings.Contains(got, "-n 10") {
 		t.Fatalf("args = %q, want graph format with limit", got)
 	}
 }

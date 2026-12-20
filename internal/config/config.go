@@ -7,8 +7,10 @@ import (
 )
 
 type Config struct {
-	Theme map[string]string `json:"theme"`
-	Keys  map[string]string `json:"keys"`
+	Leader string            `json:"leader"`
+	Graph  string            `json:"graph"`
+	Theme  map[string]string `json:"theme"`
+	Keys   map[string]string `json:"keys"`
 }
 
 func Load(gitDir string) (Config, error) {

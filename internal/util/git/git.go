@@ -45,6 +45,8 @@ type Commit struct {
 	Hash    string
 	Subject string
 	Graph   string
+	Merge   bool
+	Parents []string
 }
 
 type Stash struct {
@@ -393,13 +395,21 @@ func (r *Runner) Reflog(limit int) ([]ReflogEntry, error) {
 	return parseReflog(out), nil
 }
 
-func (r *Runner) ResetHard(hash string) error {
-	_, err := r.run("reset", "--hard", hash)
+func (r *Runner) ResetSoft(hash string) error {
+	_, err := r.run("reset", "--soft", hash)
 	return err
 }
 
+func (r *Runner) CommitParent(hash string) (string, error) {
+	out, err := r.run("rev-parse", "--verify", hash+"^")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
 func (r *Runner) LogGraph(limit int) ([]Commit, error) {
-	out, err := r.run("log", "--graph", "--format=%h%x00%s%x00%D", "-n", strconv.Itoa(limit))
+	out, err := r.run("log", "--graph", "--format=%h%x00%s%x00%D%x00%p", "-n", strconv.Itoa(limit))
 	if err != nil {
 		if _, headErr := r.run("rev-parse", "--verify", "--quiet", "HEAD"); headErr != nil {
 			return nil, nil
@@ -546,15 +556,19 @@ func parseGraphLog(out string) []Commit {
 			continue
 		}
 		graph := line[:start]
-		parts := strings.SplitN(line[start:], "\x00", 3)
+		parts := strings.SplitN(line[start:], "\x00", 4)
 		if len(parts) < 2 {
 			continue
 		}
 		subject := parts[1]
-		if len(parts) == 3 && parts[2] != "" {
+		if len(parts) >= 3 && parts[2] != "" {
 			subject = subject + " (" + parts[2] + ")"
 		}
-		commits = append(commits, Commit{Hash: parts[0], Subject: subject, Graph: graph})
+		var parents []string
+		if len(parts) == 4 {
+			parents = strings.Fields(parts[3])
+		}
+		commits = append(commits, Commit{Hash: parts[0], Subject: subject, Graph: graph, Merge: len(parents) > 1, Parents: parents})
 	}
 	return commits
 }

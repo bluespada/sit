@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/bluespada/ranch"
@@ -44,28 +45,42 @@ func (a *App) Render() ranch.Element {
 	if a.layout.CommitsHeight.Get() != commitsH {
 		a.layout.CommitsHeight.Set(commitsH)
 	}
-	limit := components.SidebarMaxWidth(width)
-	sidebar := ranch.Box{
-		Style: ranch.BoxStyle{
-			Flex:     ranch.StyleFlexCol,
-			Width:    sidebarWidth,
-			Height:   bodyH,
-			MinWidth: min(state.MinSidebarWidth, limit),
-			MaxWidth: limit,
-		},
-		Resize: ranch.ResizeRight,
-		OnResize: func(size ranch.Size) {
-			a.layout.SidebarWidth.Set(state.ClampSidebarWidth(size.Width))
-		},
-		Children: []ranch.Element{ranch.Mount(a.files), ranch.Mount(a.branches), ranch.Mount(a.commits)},
-	}
-	body := ranch.Box{
-		Style: ranch.BoxStyle{
-			Flex:   ranch.StyleFlexRow,
-			Width:  width,
-			Height: bodyH,
-		},
-		Children: []ranch.Element{sidebar, ranch.Mount(a.preview)},
+	expanded := a.layout.Expanded.Use()
+	var body ranch.Element
+	if expanded {
+		body = ranch.Box{
+			Style:    ranch.BoxStyle{Flex: ranch.StyleFlexRow, Width: width, Height: bodyH},
+			Children: []ranch.Element{a.expandedPanel(width, bodyH)},
+		}
+	} else if components.IsCompactWidth(width) {
+		body = ranch.Box{
+			Style:    ranch.BoxStyle{Flex: ranch.StyleFlexRow, Width: width, Height: bodyH},
+			Children: []ranch.Element{ranch.Mount(a.preview)},
+		}
+	} else {
+		limit := components.SidebarMaxWidth(width)
+		sidebar := ranch.Box{
+			Style: ranch.BoxStyle{
+				Flex:     ranch.StyleFlexCol,
+				Width:    sidebarWidth,
+				Height:   bodyH,
+				MinWidth: min(state.MinSidebarWidth, limit),
+				MaxWidth: limit,
+			},
+			Resize: ranch.ResizeRight,
+			OnResize: func(size ranch.Size) {
+				a.layout.SidebarWidth.Set(state.ClampSidebarWidth(size.Width))
+			},
+			Children: []ranch.Element{ranch.Mount(a.files), ranch.Mount(a.branches), ranch.Mount(a.commits)},
+		}
+		body = ranch.Box{
+			Style: ranch.BoxStyle{
+				Flex:   ranch.StyleFlexRow,
+				Width:  width,
+				Height: bodyH,
+			},
+			Children: []ranch.Element{sidebar, ranch.Mount(a.preview)},
+		}
 	}
 	return ranch.Box{
 		Style: ranch.BoxStyle{
@@ -74,6 +89,24 @@ func (a *App) Render() ranch.Element {
 			Height: height,
 		},
 		Children: []ranch.Element{ranch.Mount(a.header), body, ranch.Mount(a.footer)},
+	}
+}
+
+func (a *App) expandedPanel(width, height int) ranch.Element {
+	var content ranch.Element
+	switch a.layout.Focus.Get() {
+	case state.FocusBranches:
+		content = ranch.Mount(a.branches)
+	case state.FocusCommits:
+		content = ranch.Mount(a.commits)
+	case state.FocusFiles:
+		content = ranch.Mount(a.files)
+	default:
+		content = ranch.Mount(a.preview)
+	}
+	return ranch.Box{
+		Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol, Width: width, Height: height},
+		Children: []ranch.Element{content},
 	}
 }
 
@@ -176,7 +209,14 @@ func (a *App) sync() {
 }
 
 func (a *App) toggleHelp() {
-	ranch.ShowModal(ranch.Modal{Content: components.HelpModal{}})
+	context := strings.ToLower(a.layout.Focus.Get().Title())
+	if a.lineMode.Load() {
+		context = "line"
+	}
+	if a.reviewMode.Load() {
+		context = "review"
+	}
+	ranch.ShowModal(ranch.Modal{Content: components.HelpModal{Context: context}})
 }
 
 type menuChoice struct {

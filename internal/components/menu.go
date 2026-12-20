@@ -73,7 +73,7 @@ func (m *Menu) Render() ranch.Element {
 	return ranch.Box{
 		Style: ranch.BoxStyle{
 			Flex:       ranch.StyleFlexCol,
-			Width:      width,
+			Width:      modalWidth(width),
 			Padding:    ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			Border:     ranch.BorderOutline{BorderLabel: title, Variant: ranch.BorderVariantRounded},
 			Color:      ranch.ColorCyan,

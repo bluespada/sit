@@ -37,9 +37,28 @@ func clamp(v, lo, hi int) int {
 	return v
 }
 
-func SidebarMaxWidth(width int) int { return max(width-minPreviewWidth, 10) }
+func compactWidth(width int) bool { return width < 80 }
+
+func IsCompactWidth(width int) bool { return compactWidth(width) }
+
+func SidebarMaxWidth(width int) int {
+	if compactWidth(width) {
+		return 0
+	}
+	limit := 30
+	switch {
+	case width >= 160:
+		limit = 48
+	case width >= 120:
+		limit = 40
+	}
+	return min(max(width-minPreviewWidth, 10), limit)
+}
 
 func SidebarWidth(width, preferred int) int {
+	if compactWidth(width) {
+		return 0
+	}
 	sidebar := clamp(preferred, state.MinSidebarWidth, state.MaxSidebarWidth)
 	if limit := SidebarMaxWidth(width); sidebar > limit {
 		sidebar = limit
@@ -77,17 +96,25 @@ func listRow(index, cursor int, focused bool, text string, current bool, onSelec
 		marker = "▸ "
 	}
 	label := marker + text
-	style := ranch.TextStyle{}
-	if current {
-		label += " *"
-		style.Color = ranch.ColorGreen
-	}
+	style := ranch.TextStyle{Color: ranch.ColorHex(defaultFg)}
 	boxStyle := ranch.BoxStyle{Flex: ranch.StyleFlexRow}
 	if selected {
 		boxStyle.Background = ranch.ColorHex(selectedBackground)
 		style.Bold = true
 	}
 	i := index
+	children := []ranch.Element{
+		ranch.Text{
+			Style: clipped(style),
+			Child: label,
+		},
+	}
+	if current {
+		children = append(children, ranch.Text{
+			Style: ranch.TextStyle{Bold: true, Color: ranch.ColorGreen},
+			Child: " *",
+		})
+	}
 	return ranch.Box{
 		Style: boxStyle,
 		OnClick: func() {
@@ -95,11 +122,6 @@ func listRow(index, cursor int, focused bool, text string, current bool, onSelec
 				onSelect(i)
 			}
 		},
-		Children: []ranch.Element{
-			ranch.Text{
-				Style: clipped(style),
-				Child: label,
-			},
-		},
+		Children: children,
 	}
 }

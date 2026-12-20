@@ -2,6 +2,8 @@ package components
 
 import (
 	"crypto/sha256"
+	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -54,6 +56,7 @@ type DiffLine struct {
 	New   int
 	Hunk  int
 	Src   int
+	Wrap  int
 }
 
 func (d DiffLine) Text() string {
@@ -76,15 +79,30 @@ type Span struct {
 	Style ranch.Style
 }
 
-func diffRows(lines []DiffLine, width, cursor int, picked, marks map[int]bool) []ranch.Element {
+func gutterDigits(lines []DiffLine) int {
+	digits := 3
+	for _, line := range lines {
+		for _, n := range []int{line.Old, line.New} {
+			if d := len(strconv.Itoa(n)); n > 0 && d > digits {
+				digits = d
+			}
+		}
+	}
+	return min(digits, 5)
+}
+
+func gutterCols(digits int) int { return 2*digits + 2 }
+
+func diffRows(lines []DiffLine, width, cursor int, picked map[int]bool, marks map[int]int) []ranch.Element {
+	digits := gutterDigits(lines)
 	rows := make([]ranch.Element, len(lines))
 	for i, line := range lines {
-		rows[i] = diffRow(line, width, cursor, picked, marks)
+		rows[i] = diffRow(line, width, digits, cursor, picked, marks)
 	}
 	return rows
 }
 
-func diffRow(line DiffLine, width, cursor int, picked, marks map[int]bool) ranch.Element {
+func diffRow(line DiffLine, width, digits, cursor int, picked map[int]bool, marks map[int]int) ranch.Element {
 	bg := line.Bg
 	if picked[line.Src] {
 		bg = ranch.ColorHex(pickedBg)
@@ -92,11 +110,32 @@ func diffRow(line DiffLine, width, cursor int, picked, marks map[int]bool) ranch
 	if cursor >= 0 && line.Src == cursor {
 		bg = ranch.ColorHex(cursorBg)
 	}
-	spans := make([]ranch.Span, 0, len(line.Spans)+1)
+	spans := make([]ranch.Span, 0, len(line.Spans)+3)
 	used := 0
-	if marks[line.Src] {
-		spans = append(spans, ranch.Span{Text: "● ", Style: ranch.TextStyle{Color: ranch.ColorHex(hashColor)}})
-		used += 2
+	if digits > 0 {
+		var gutter string
+		switch {
+		case line.Wrap > 0:
+			gutter = strings.Repeat(" ", gutterCols(digits)-2) + "↪ "
+		case line.Kind == lineAdd:
+			gutter = fmt.Sprintf("%*s %*d ", digits, "", digits, line.New)
+		case line.Kind == lineDel:
+			gutter = fmt.Sprintf("%*d %*s ", digits, line.Old, digits, "")
+		case line.Kind == lineCtx:
+			gutter = fmt.Sprintf("%*d %*d ", digits, line.Old, digits, line.New)
+		default:
+			gutter = strings.Repeat(" ", gutterCols(digits))
+		}
+		spans = append(spans, ranch.Span{Text: gutter, Style: ranch.TextStyle{Color: ranch.ColorHex(headerDim), Background: bg}})
+		used += ranch.StringWidth(gutter)
+	}
+	if count := marks[line.Src]; count > 0 && line.Wrap == 0 {
+		text := "● "
+		if count > 1 {
+			text = fmt.Sprintf("● %d ", count)
+		}
+		spans = append(spans, ranch.Span{Text: text, Style: ranch.TextStyle{Color: ranch.ColorHex(hashColor), Background: bg}})
+		used += ranch.StringWidth(text)
 	}
 	for _, span := range line.Spans {
 		spans = append(spans, ranch.Span{Text: span.Text, Style: spanTextStyle(span.Style, bg)})
@@ -438,14 +477,14 @@ func wrapLine(line DiffLine, width int) []DiffLine {
 				next++
 			}
 		}
-		rows = append(rows, cellsToLine(cells[start:rowEnd], line))
+		rows = append(rows, cellsToLine(cells[start:rowEnd], line, len(rows)))
 		start = next
 	}
 	return rows
 }
 
-func cellsToLine(cells []styledRune, line DiffLine) DiffLine {
-	out := DiffLine{Bg: line.Bg, Path: line.Path, Kind: line.Kind, Old: line.Old, New: line.New, Hunk: line.Hunk, Src: line.Src}
+func cellsToLine(cells []styledRune, line DiffLine, wrap int) DiffLine {
+	out := DiffLine{Bg: line.Bg, Path: line.Path, Kind: line.Kind, Old: line.Old, New: line.New, Hunk: line.Hunk, Src: line.Src, Wrap: wrap}
 	for _, cell := range cells {
 		if n := len(out.Spans); n > 0 && out.Spans[n-1].Style == cell.st {
 			out.Spans[n-1].Text += string(cell.r)

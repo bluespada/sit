@@ -1,6 +1,7 @@
 package components
 
 import (
+	"fmt"
 	"maps"
 	"sync"
 
@@ -10,13 +11,14 @@ import (
 
 type PreviewState struct {
 	Title     *ranch.Store[string]
+	Stats     *ranch.Store[string]
 	Lines     *ranch.Store[[]DiffLine]
 	Image     *ranch.Store[string]
 	ScrollPos *ranch.Store[int]
 	Cursor    *ranch.Store[int]
 	Anchor    *ranch.Store[int]
 	Picked    *ranch.Store[map[int]bool]
-	Marks     *ranch.Store[map[int]bool]
+	Marks     *ranch.Store[map[int]int]
 }
 
 type Preview struct {
@@ -27,20 +29,24 @@ type Preview struct {
 	cacheVersion uint64
 	cacheWidth   int
 	cache        []DiffLine
+	rangeAll     bool
 }
+
+func (p *Preview) SetRangeAll(enabled bool) { p.rangeAll = enabled }
 
 func NewPreview(layout *state.Layout) *Preview {
 	return &Preview{
 		layout: layout,
 		state: PreviewState{
 			Title:     ranch.NewStore("Preview"),
+			Stats:     ranch.NewStore(""),
 			Lines:     ranch.NewStore[[]DiffLine](nil),
 			Image:     ranch.NewStore(""),
 			ScrollPos: ranch.NewStore(0),
 			Cursor:    ranch.NewStore(-1),
 			Anchor:    ranch.NewStore(-1),
 			Picked:    ranch.NewStore(map[int]bool{}),
-			Marks:     ranch.NewStore(map[int]bool{}),
+			Marks:     ranch.NewStore(map[int]int{}),
 		},
 	}
 }
@@ -56,6 +62,9 @@ func (p *Preview) Image() string { return p.state.Image.Get() }
 func (p *Preview) SetImage(title, data string) {
 	if p.state.Title.Get() != title {
 		p.state.Title.Set(title)
+	}
+	if p.state.Stats.Get() != "image" {
+		p.state.Stats.Set("image")
 	}
 	if p.state.Image.Get() != data {
 		p.state.Image.Set(data)
@@ -135,12 +144,14 @@ func (p *Preview) SetCursor(idx int) {
 
 func (p *Preview) CursorLine() int { return p.state.Cursor.Get() }
 
-func (p *Preview) SetMarks(marks map[int]bool) {
+func (p *Preview) SetMarks(marks map[int]int) {
 	if len(marks) == 0 && len(p.state.Marks.Get()) == 0 {
 		return
 	}
 	p.state.Marks.Set(marks)
 }
+
+func (p *Preview) MarksList() map[int]int { return p.state.Marks.Get() }
 
 func (p *Preview) TogglePick() {
 	lines := p.state.Lines.Get()
@@ -166,12 +177,15 @@ func (p *Preview) TogglePick() {
 
 func (p *Preview) BeginRange() {
 	if p.state.Anchor.Get() >= 0 {
-		p.state.Anchor.Set(-1)
+		p.ClearSelection()
 		return
 	}
 	n := len(p.state.Lines.Get())
 	if n == 0 {
 		return
+	}
+	if len(p.state.Picked.Get()) > 0 {
+		p.state.Picked.Set(map[int]bool{})
 	}
 	p.state.Anchor.Set(clamp(p.state.Cursor.Get(), 0, n-1))
 }
@@ -181,7 +195,7 @@ func (p *Preview) applyRange(anchor, cur int) {
 	lo, hi := min(anchor, cur), max(anchor, cur)
 	next := map[int]bool{}
 	for i := lo; i <= hi && i < len(lines); i++ {
-		if lines[i].Kind == lineAdd || lines[i].Kind == lineDel {
+		if lines[i].Kind == lineAdd || lines[i].Kind == lineDel || (p.rangeAll && lines[i].Kind == lineCtx) {
 			next[i] = true
 		}
 	}
@@ -253,6 +267,7 @@ func (p *Preview) Set(title string, lines []DiffLine, reset bool) {
 		p.state.Image.Set("")
 	}
 	p.state.Title.Set(title)
+	p.state.Stats.Set(diffStats(lines))
 	p.state.Lines.Set(lines)
 	p.resetCursor(len(lines))
 	if reset {
@@ -260,8 +275,24 @@ func (p *Preview) Set(title string, lines []DiffLine, reset bool) {
 		return
 	}
 	_, height := p.layout.Dimensions()
-	maxOffset := max(len(WrapLines(lines, p.contentWidth()))-previewInner(height), 0)
+	maxOffset := max(len(WrapLines(lines, p.contentWidth(lines)))-previewInner(height), 0)
 	p.state.ScrollPos.Set(clamp(p.state.ScrollPos.Get(), 0, maxOffset))
+}
+
+func diffStats(lines []DiffLine) string {
+	added, removed := 0, 0
+	for _, line := range lines {
+		switch line.Kind {
+		case lineAdd:
+			added++
+		case lineDel:
+			removed++
+		}
+	}
+	if added == 0 && removed == 0 {
+		return ""
+	}
+	return fmt.Sprintf("+%d −%d", added, removed)
 }
 
 func (p *Preview) Scroll(delta int) {
@@ -274,15 +305,18 @@ func (p *Preview) maxScroll() int {
 	return max(len(lines)-previewInner(height), 0)
 }
 
-func (p *Preview) contentWidth() int {
+func (p *Preview) contentWidth(lines []DiffLine) int {
 	width, _ := p.layout.Dimensions()
 	sidebarWidth := SidebarWidth(width, p.layout.SidebarWidth.Get())
+	if p.layout.Expanded.Get() {
+		sidebarWidth = 0
+	}
 	previewWidth := max(width-sidebarWidth, 10)
-	return max(previewWidth-2-1, 1)
+	return max(previewWidth-2-1-gutterCols(gutterDigits(lines)), 1)
 }
 
 func (p *Preview) wrapped(lines []DiffLine) []DiffLine {
-	width := p.contentWidth()
+	width := p.contentWidth(lines)
 	version := p.state.Lines.Version()
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -316,14 +350,22 @@ func previewInner(height int) int { return max(bodyHeight(height)-2, 1) }
 
 func (p *Preview) Render() ranch.Element {
 	title := p.state.Title.Use()
+	stats := p.state.Stats.Use()
 	lines := p.state.Lines.Use()
 	image := p.state.Image.Use()
 	width := p.layout.Width.Use()
 	height := p.layout.Height.Use()
 	sidebarWidth := SidebarWidth(width, p.layout.SidebarWidth.Use())
+	if p.layout.Expanded.Use() {
+		sidebarWidth = 0
+	}
 	previewWidth := max(width-sidebarWidth, 10)
 	inner := previewInner(height)
 	wrapped := p.wrapped(lines)
+	label := title
+	if stats != "" {
+		label = title + " · " + stats
+	}
 	var child ranch.Element
 	if image != "" {
 		child = ranch.Image{
@@ -335,13 +377,14 @@ func (p *Preview) Render() ranch.Element {
 	} else if len(wrapped) == 0 {
 		child = ranch.Text{
 			Style: ranch.TextStyle{Dim: true, Wrap: ranch.WrapStyle{Overflow: ranch.TextOverflowClip}},
-			Child: "no preview",
+			Child: "no preview — select a file to inspect its diff",
 		}
 	} else {
 		cursor := p.state.Cursor.Use()
 		picked := p.state.Picked.Use()
 		marks := p.state.Marks.Use()
-		width := previewWidth - 2
+		rowWidth := previewWidth - 2
+		digits := gutterDigits(wrapped)
 		child = ranch.ListView{
 			Style: ranch.ScrollStyle{
 				Height:    inner,
@@ -352,7 +395,7 @@ func (p *Preview) Render() ranch.Element {
 			RowHeight: 1,
 			Offset:    p.state.ScrollPos,
 			Row: func(i int) ranch.Element {
-				return diffRow(wrapped[i], width, cursor, picked, marks)
+				return diffRow(wrapped[i], rowWidth, digits, cursor, picked, marks)
 			},
 		}
 	}
@@ -361,7 +404,7 @@ func (p *Preview) Render() ranch.Element {
 			Width:  previewWidth,
 			Height: bodyHeight(height),
 			Border: ranch.BorderOutline{
-				BorderLabel: title,
+				BorderLabel: label,
 				Variant:     ranch.BorderVariantRounded,
 			},
 			Color: ranch.ColorBrightBlack,

@@ -20,7 +20,7 @@ func (p *Prompt) Render() ranch.Element {
 	return ranch.Box{
 		Style: ranch.BoxStyle{
 			Flex:       ranch.StyleFlexCol,
-			Width:      56,
+			Width:      modalWidth(56),
 			Padding:    ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			Border:     ranch.BorderOutline{BorderLabel: p.Title, Variant: ranch.BorderVariantRounded},
 			Color:      ranch.ColorCyan,
@@ -69,14 +69,14 @@ func (c *Confirm) Render() ranch.Element {
 	return ranch.Box{
 		Style: ranch.BoxStyle{
 			Flex:       ranch.StyleFlexCol,
-			Width:      56,
+			Width:      modalWidth(56),
 			Padding:    ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			Border:     ranch.BorderOutline{BorderLabel: c.Title, Variant: ranch.BorderVariantRounded},
 			Color:      ranch.ColorCyan,
 			Background: ranch.ColorHex(helpBackground),
 		},
 		Children: []ranch.Element{
-			ranch.Text{Style: clipped(ranch.TextStyle{}), Child: c.Message},
+			ranch.Text{Child: c.Message},
 			ranch.Text{
 				Style: ranch.TextStyle{Dim: true, Color: ranch.ColorBrightBlack},
 				Child: "y/enter confirm · n/esc cancel",

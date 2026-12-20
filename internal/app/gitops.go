@@ -169,8 +169,31 @@ func (a *App) undo() {
 		}
 		prev := entries[1]
 		last := entries[0]
-		a.confirm("Undo", fmt.Sprintf("Reset to %s and drop: %s", prev.Hash, last.Subject), func() {
-			a.gitOp("undo", func() error { return a.repo.ResetHard(prev.Hash) }, "reset to "+prev.Hash)
+		a.confirm("Undo", fmt.Sprintf("Move HEAD to %s and keep changes staged; drop: %s", prev.Hash, last.Subject), func() {
+			a.gitOp("undo", func() error { return a.repo.ResetSoft(prev.Hash) }, "HEAD moved to "+prev.Hash+" · changes kept staged")
+		})
+	})
+}
+
+func (a *App) undoCommit() {
+	commit, ok := a.commits.Selected()
+	if !ok {
+		a.footer.SetNotice("select a commit to undo", true)
+		return
+	}
+	newer := a.commits.Cursor()
+	a.run(func() {
+		parent, err := a.repo.CommitParent(commit.Hash)
+		if err != nil {
+			a.footer.SetNotice("undo commit: "+err.Error(), true)
+			return
+		}
+		message := fmt.Sprintf("Reset HEAD to %s and keep changes staged; drop: %s %s", parent, commit.Hash, commit.Subject)
+		if newer > 0 {
+			message += fmt.Sprintf(" (also drops %d newer commits into staged changes)", newer)
+		}
+		a.confirm("Undo commit", message, func() {
+			a.gitOp("undo-commit", func() error { return a.repo.ResetSoft(parent) }, "uncommitted "+commit.Hash+" · changes kept staged")
 		})
 	})
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/bluespada/ranch"
 	"github.com/bluespada/sit/internal/components"
 	"github.com/bluespada/sit/internal/review"
+	"github.com/bluespada/sit/internal/state"
 	"github.com/bluespada/sit/internal/util/git"
 )
 
@@ -85,9 +86,10 @@ func (a *App) reloadReview() {
 }
 
 func (a *App) refreshMarks() {
-	marks := map[int]bool{}
+	marks := map[int]int{}
 	lines := a.preview.Lines()
 	if a.review != nil {
+		covered := make([]bool, len(lines))
 		for i, line := range lines {
 			if line.Path == "" || line.Kind == components.LineHunk || line.Kind == components.LinePlain {
 				continue
@@ -99,13 +101,118 @@ func (a *App) refreshMarks() {
 					hi = c.Line
 				}
 				if c.Path == line.Path && c.Side == line.Side() && ln >= c.Line && ln <= hi {
-					marks[i] = true
+					covered[i] = true
 					break
 				}
 			}
 		}
+		for i := 0; i < len(lines); i++ {
+			if !covered[i] {
+				continue
+			}
+			start := i
+			for i < len(lines) && covered[i] {
+				i++
+			}
+			ids := map[int]bool{}
+			for k := start; k < i; k++ {
+				line := lines[k]
+				ln := lineNumber(line)
+				for _, c := range a.review.Comments {
+					hi := c.End
+					if hi < c.Line {
+						hi = c.Line
+					}
+					if c.Path == line.Path && c.Side == line.Side() && ln >= c.Line && ln <= hi {
+						ids[c.ID] = true
+					}
+				}
+			}
+			marks[start] = len(ids)
+		}
 	}
 	a.preview.SetMarks(marks)
+	a.refreshReviewBadges()
+}
+
+func (a *App) resetReviewScope() {
+	if a.review == nil {
+		a.footer.SetNotice("no review loaded", false)
+		return
+	}
+	if a.layout.Focus.Get() != state.FocusFiles {
+		a.footer.SetNotice("reset review from the Files panel (file, folder, or /)", true)
+		return
+	}
+	selection, ok := a.files.Selection()
+	if !ok {
+		a.footer.SetNotice("select a file, folder, or / to reset review", true)
+		return
+	}
+	label := selection.Path
+	full := selection.Dir && selection.Path == ""
+	if full {
+		label = "/"
+	}
+	matches := func(path string) bool {
+		if full {
+			return true
+		}
+		if selection.Dir {
+			return path == selection.Path || strings.HasPrefix(path, selection.Path+"/")
+		}
+		return path == selection.Path
+	}
+	count := 0
+	for _, c := range a.review.Comments {
+		if matches(c.Path) {
+			count++
+		}
+	}
+	if count == 0 && !(full && a.review.Verdict != "") {
+		a.footer.SetNotice("no review comments in "+label, false)
+		return
+	}
+	message := fmt.Sprintf("Delete %d comments in %s", count, label)
+	if full {
+		message += " and clear the verdict"
+	}
+	message += " from .git/review.sit?"
+	a.confirm("Reset review · "+label, message, func() {
+		if full {
+			a.review = &review.Review{Repo: a.repoName}
+		} else {
+			kept := make([]review.Comment, 0, len(a.review.Comments))
+			for _, c := range a.review.Comments {
+				if !matches(c.Path) {
+					kept = append(kept, c)
+				}
+			}
+			a.review.Comments = kept
+		}
+		a.reviewIndex = -1
+		a.saveReview()
+		a.refreshMarks()
+		a.footer.SetNotice("review reset · "+label, false)
+	})
+}
+
+func (a *App) refreshReviewBadges() {
+	badges := map[string]components.ReviewBadge{}
+	if a.review != nil {
+		for _, c := range a.review.Comments {
+			badge := badges[c.Path]
+			badge.Total++
+			if c.Status == review.Open {
+				badge.Open++
+				if c.Severity == review.Blocker {
+					badge.Blockers++
+				}
+			}
+			badges[c.Path] = badge
+		}
+	}
+	a.files.SetReviewBadges(badges)
 }
 
 func lineNumber(line components.DiffLine) int {
@@ -125,13 +232,19 @@ func (a *App) toggleReviewMode() {
 		return
 	}
 	a.preview.EnterLineMode()
+	a.preview.SetRangeAll(true)
 	a.reviewMode.Store(true)
-	a.footer.SetNotice("review: j/k move · v range · c comment · t severity · r status · n/p next · V verdict · i summary · e export · y copy · w save · esc exit", false)
+	a.footer.SetMode("REVIEW")
+	a.refreshHints()
+	a.footer.ClearNotice()
 }
 
 func (a *App) exitReviewMode() {
 	a.reviewMode.Store(false)
+	a.preview.SetRangeAll(false)
 	a.preview.ExitLineMode()
+	a.footer.SetMode("")
+	a.refreshHints()
 	a.footer.ClearNotice()
 }
 
@@ -141,8 +254,12 @@ func (a *App) reviewKey(key ranch.Key) bool {
 		return true
 	}
 	if key.Mods == ranch.ModShift {
-		if key.Code == 'v' {
+		switch key.Code {
+		case 'v', 'V':
 			a.cycleVerdict()
+			return true
+		case 'x', 'X':
+			a.resetReviewScope()
 			return true
 		}
 		return false
@@ -176,10 +293,44 @@ func (a *App) reviewKey(key ranch.Key) bool {
 	case 'w':
 		a.saveReview()
 		a.footer.SetNotice("saved review", false)
+	case 'x':
+		a.deleteCommentAtCursor()
+	case 'X':
+		a.resetReviewScope()
 	case 'q', 'Q':
 		return false
 	}
 	return true
+}
+
+func (a *App) deleteCommentAtCursor() {
+	target := a.commentAtCursor()
+	if target == nil {
+		a.footer.SetNotice("no comment on this line", true)
+		return
+	}
+	id := target.ID
+	drop := map[int]bool{id: true}
+	for changed := true; changed; {
+		changed = false
+		for _, c := range a.review.Comments {
+			if drop[c.Parent] && !drop[c.ID] {
+				drop[c.ID] = true
+				changed = true
+			}
+		}
+	}
+	kept := make([]review.Comment, 0, len(a.review.Comments))
+	for _, c := range a.review.Comments {
+		if !drop[c.ID] {
+			kept = append(kept, c)
+		}
+	}
+	a.review.Comments = kept
+	a.reviewIndex = -1
+	a.saveReview()
+	a.refreshMarks()
+	a.footer.SetNotice(fmt.Sprintf("deleted comment #%d", id), false)
 }
 
 func (a *App) addComment() {

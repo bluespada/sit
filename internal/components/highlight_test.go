@@ -279,8 +279,8 @@ func TestDiffRowsShouldStyleSpansWithLineBackground(t *testing.T) {
 			t.Fatalf("span %q has no line background", span.Text)
 		}
 	}
-	if text.String() != "+ab   " {
-		t.Fatalf("row text = %q, want %q", text.String(), "+ab   ")
+	if text.String() != "        +ab" {
+		t.Fatalf("row text = %q, want %q", text.String(), "        +ab")
 	}
 }
 
@@ -291,10 +291,11 @@ func TestDiffRowsShouldKeepStylesWithoutBackground(t *testing.T) {
 	if !ok {
 		t.Fatalf("row type = %T, want ranch.Spans", rows[0])
 	}
-	if len(spans.Lines[0]) != 1 || spans.Lines[0][0].Text != "@@ -1 +1 @@" {
+	last := spans.Lines[0][len(spans.Lines[0])-1]
+	if last.Text != "@@ -1 +1 @@" {
 		t.Fatalf("spans = %+v, want hunk header", spans.Lines[0])
 	}
-	if got := spans.Lines[0][0].Style.Color; got != ranch.ColorHex(hunkColor) {
+	if got := last.Style.Color; got != ranch.ColorHex(hunkColor) {
 		t.Fatalf("hunk color = %v, want %v", got, ranch.ColorHex(hunkColor))
 	}
 }
@@ -303,7 +304,7 @@ func TestDiffRowsShouldNotPadPlainLines(t *testing.T) {
 	rows := diffRows(HighlightDiff("@@ -1 +1 @@\n", "a.go"), 40, -1, nil, nil)
 
 	spans := rows[0].(ranch.Spans)
-	if len(spans.Lines[0]) != 1 {
-		t.Fatalf("spans = %+v, want only the header span", spans.Lines[0])
+	if len(spans.Lines[0]) != 2 {
+		t.Fatalf("spans = %+v, want gutter and header spans", spans.Lines[0])
 	}
 }

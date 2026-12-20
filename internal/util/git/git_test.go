@@ -124,7 +124,8 @@ func TestParseLogShouldSplitHashAndSubject(t *testing.T) {
 	got := parseLog(out)
 	want := []Commit{{Hash: "abc1234", Subject: "fix thing"}, {Hash: "def5678", Subject: "add feature"}}
 
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+	if len(got) != len(want) || got[0].Hash != want[0].Hash || got[0].Subject != want[0].Subject ||
+		got[1].Hash != want[1].Hash || got[1].Subject != want[1].Subject {
 		t.Fatalf("commits = %+v, want %+v", got, want)
 	}
 }

@@ -8,17 +8,23 @@ import (
 	"github.com/bluespada/sit/internal/state"
 )
 
-var headerBackground = "#1F2233"
+var (
+	headerBackground = "#1F2233"
+	branchPillBg     = "#313244"
+)
 
 type HeaderInfo struct {
-	RepoName string
-	Branch   string
-	Head     string
-	Upstream string
-	Ahead    int
-	Behind   int
-	Detached bool
-	Unborn   bool
+	RepoName  string
+	Branch    string
+	Head      string
+	Upstream  string
+	Ahead     int
+	Behind    int
+	Detached  bool
+	Unborn    bool
+	Staged    int
+	Unstaged  int
+	Untracked int
 }
 
 type HeaderState struct {
@@ -52,20 +58,68 @@ func (h *Header) Render() ranch.Element {
 	return headerView(info, width)
 }
 
+func branchLabel(info HeaderInfo) string {
+	switch {
+	case info.Detached:
+		return "HEAD detached"
+	case info.Unborn:
+		return info.Branch + " (no commits)"
+	default:
+		return info.Branch
+	}
+}
+
+func changeCounts(info HeaderInfo) string {
+	parts := make([]string, 0, 3)
+	if info.Staged > 0 {
+		parts = append(parts, fmt.Sprintf("%d staged", info.Staged))
+	}
+	if info.Unstaged > 0 {
+		parts = append(parts, fmt.Sprintf("%d unstaged", info.Unstaged))
+	}
+	if info.Untracked > 0 {
+		parts = append(parts, fmt.Sprintf("%d untracked", info.Untracked))
+	}
+	return strings.Join(parts, " · ")
+}
+
 func headerView(info HeaderInfo, width int) ranch.Element {
 	name := info.RepoName
 	if name == "" {
 		name = "sit"
 	}
-	branch := info.Branch
-	switch {
-	case info.Detached:
-		branch = "HEAD detached"
-	case info.Unborn:
-		branch = info.Branch + " (no commits)"
+	branch := branchLabel(info)
+	children := []ranch.Element{
+		ranch.Text{
+			Style: clipped(ranch.TextStyle{Bold: true, Color: ranch.ColorHex("#7AA2F7")}),
+			Child: "sit",
+		},
 	}
-	if info.Head != "" && !info.Unborn {
-		branch += " @ " + info.Head
+	if width >= 80 && name != "" && name != "sit" {
+		children = append(children, ranch.Text{
+			Style: clipped(ranch.TextStyle{Color: ranch.ColorHex(headerDim)}),
+			Child: name,
+		})
+	}
+	children = append(children, ranch.Text{
+		Style: clipped(ranch.TextStyle{Bold: true, Color: ranch.ColorCyan, Background: ranch.ColorHex(branchPillBg)}),
+		Child: " " + branch + " ",
+	})
+	if info.Head != "" && !info.Unborn && width >= 70 {
+		children = append(children, ranch.Text{
+			Style: clipped(ranch.TextStyle{Color: ranch.ColorHex(headerDim)}),
+			Child: info.Head,
+		})
+	}
+	children = append(children, ranch.Text{
+		Style: clipped(ranch.TextStyle{Color: syncColor(info)}),
+		Child: syncLabel(info),
+	})
+	if counts := changeCounts(info); counts != "" && width >= 110 {
+		children = append(children, ranch.Text{
+			Style: clipped(ranch.TextStyle{Color: ranch.ColorHex(headerDim)}),
+			Child: counts,
+		})
 	}
 	return ranch.Box{
 		Style: ranch.BoxStyle{
@@ -76,20 +130,7 @@ func headerView(info HeaderInfo, width int) ranch.Element {
 			Padding:    ranch.Padding{Left: 1, Right: 1},
 			Background: ranch.ColorHex(headerBackground),
 		},
-		Children: []ranch.Element{
-			ranch.Text{
-				Style: clipped(ranch.TextStyle{Bold: true, Color: ranch.ColorHex("#7AA2F7")}),
-				Child: name,
-			},
-			ranch.Text{
-				Style: clipped(ranch.TextStyle{Color: ranch.ColorCyan}),
-				Child: branch,
-			},
-			ranch.Text{
-				Style: clipped(ranch.TextStyle{Color: syncColor(info)}),
-				Child: syncLabel(info),
-			},
-		},
+		Children: children,
 	}
 }
 
@@ -102,7 +143,7 @@ func syncLabel(info HeaderInfo) string {
 	case info.Upstream == "":
 		return "no upstream"
 	case info.Ahead == 0 && info.Behind == 0:
-		return "synced with " + info.Upstream
+		return "✓ synced with " + info.Upstream
 	}
 	var parts []string
 	if info.Ahead > 0 {
@@ -111,7 +152,7 @@ func syncLabel(info HeaderInfo) string {
 	if info.Behind > 0 {
 		parts = append(parts, fmt.Sprintf("↓%d to pull", info.Behind))
 	}
-	return strings.Join(parts, "  ")
+	return strings.Join(parts, " ")
 }
 
 func syncColor(info HeaderInfo) ranch.Color {

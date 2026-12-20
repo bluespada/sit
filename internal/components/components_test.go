@@ -3,6 +3,7 @@ package components
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bluespada/ranch"
 	"github.com/bluespada/sit/internal/state"
@@ -73,7 +74,7 @@ func TestFilesRenderShouldShowTreeAndSelection(t *testing.T) {
 
 	got := rendered(files.Render())
 
-	for _, want := range []string{"▾ internal/", "  ▾ app/", "▸ ?? app.go", "?? shell.go"} {
+	for _, want := range []string{"▾ internal/", "  ▾ app/", "▸ ??", " app.go", "??", " shell.go"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("files view missing %q:\n%s", want, got)
 		}
@@ -247,10 +248,16 @@ func TestBranchesRenderShouldShowCurrentAndMove(t *testing.T) {
 		t.Fatalf("cursor = %d, want 1", got)
 	}
 	got := rendered(branches.Render())
-	for _, want := range []string{"main *", "▸ dev"} {
+	for _, want := range []string{"main", "▸ dev", " *"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("branches view missing %q:\n%s", want, got)
 		}
+	}
+	if color, ok := rowColorOf(branches.Render(), " *"); !ok || color != ranch.ColorGreen {
+		t.Fatalf("current branch marker color = %v/%v, want green", color, ok)
+	}
+	if color, ok := rowColorOf(branches.Render(), "main"); !ok || color != ranch.ColorHex(defaultFg) {
+		t.Fatalf("branch name color = %v/%v, want default foreground", color, ok)
 	}
 }
 
@@ -261,16 +268,22 @@ func TestCommitsRenderShouldColorPushedGreenAndUnpushedYellow(t *testing.T) {
 	commits.SetItems([]Commit{{Hash: "c1", Subject: "first", Pushed: false}, {Hash: "c2", Subject: "second", Pushed: true}})
 
 	tree := commits.Render()
-	if got := rendered(tree); !strings.Contains(got, "c1 first") || !strings.Contains(got, "c2 second") {
-		t.Fatalf("commit rows missing:\n%s", got)
+	got := rendered(tree)
+	for _, want := range []string{"c1", " first", "c2", " second"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("commit rows missing %q:\n%s", want, got)
+		}
 	}
-	unpushed, ok := rowColorOf(tree, "c1 first")
+	unpushed, ok := rowColorOf(tree, "c1")
 	if !ok || unpushed != ranch.ColorYellow {
 		t.Fatalf("unpushed color = %v/%v, want yellow", unpushed, ok)
 	}
-	pushed, ok := rowColorOf(tree, "c2 second")
+	pushed, ok := rowColorOf(tree, "c2")
 	if !ok || pushed != ranch.ColorGreen {
 		t.Fatalf("pushed color = %v/%v, want green", pushed, ok)
+	}
+	if subject, ok := rowColorOf(tree, "first"); !ok || subject != ranch.ColorHex(defaultFg) {
+		t.Fatalf("subject color = %v/%v, want default foreground", subject, ok)
 	}
 }
 
@@ -318,7 +331,7 @@ func TestCommitsRenderShouldShowRows(t *testing.T) {
 
 	got := rendered(commits.Render())
 
-	for _, want := range []string{"▸ c1 first", "c2 second"} {
+	for _, want := range []string{"▸ ", "c1", " first", "  ", "c2", " second"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("commits view missing %q:\n%s", want, got)
 		}
@@ -326,15 +339,131 @@ func TestCommitsRenderShouldShowRows(t *testing.T) {
 }
 
 func TestCommitsRenderShouldShowGraphPrefix(t *testing.T) {
+	saved := branchDrawing
+	branchDrawing = false
+	defer func() { branchDrawing = saved }()
 	layout := state.NewLayout()
 	layout.Focus.Set(state.FocusCommits)
 	commits := NewCommits(layout, nil)
-	commits.SetItems([]Commit{{Hash: "c1", Subject: "first", Graph: "* "}})
+	commits.SetItems([]Commit{{Hash: "c1", Subject: "first"}})
 
 	got := rendered(commits.Render())
 
-	if !strings.Contains(got, "▸ * c1 first") {
+	if !strings.Contains(got, "▸ ○ ") || !strings.Contains(got, " c1") || !strings.Contains(got, " first") {
 		t.Fatalf("commits view missing graph prefix:\n%s", got)
+	}
+}
+
+func collectLineSpans(e ranch.Element, out *[]ranch.Span) {
+	switch v := e.(type) {
+	case ranch.Box:
+		for _, child := range v.Children {
+			collectLineSpans(child, out)
+		}
+	case ranch.ScrollView:
+		collectLineSpans(v.Child, out)
+	case ranch.Spans:
+		for _, line := range v.Lines {
+			*out = append(*out, line...)
+		}
+	}
+}
+
+func TestCommitsRenderShouldMarkMergeAndColorLanes(t *testing.T) {
+	saved := branchDrawing
+	branchDrawing = false
+	defer func() { branchDrawing = saved }()
+	layout := state.NewLayout()
+	layout.Focus.Set(state.FocusCommits)
+	commits := NewCommits(layout, nil)
+	commits.SetItems([]Commit{
+		{Hash: "m1", Subject: "merge", Parents: []string{"a1", "b1"}},
+		{Hash: "a1", Subject: "main", Parents: []string{"root"}},
+		{Hash: "b1", Subject: "side", Parents: []string{"root"}},
+		{Hash: "root", Subject: "root"},
+	})
+
+	tree := commits.Render()
+	got := rendered(tree)
+	for _, want := range []string{"◎", "○", "│", "─"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("graph missing %q:\n%s", want, got)
+		}
+	}
+	var spans []ranch.Span
+	collectLineSpans(tree, &spans)
+	colors := map[string]ranch.Color{}
+	for _, span := range spans {
+		if _, seen := colors[span.Text]; !seen {
+			colors[span.Text] = span.Style.Color
+		}
+	}
+	if got := colors["◎"]; got != ranch.ColorHex(graphLaneColors[0]) {
+		t.Fatalf("merge node color = %v, want lane 0", got)
+	}
+	if got := colors["│"]; got != ranch.ColorHex(graphLaneColors[1]) {
+		t.Fatalf("lane color = %v, want lane 1", got)
+	}
+}
+
+func TestCommitsRenderShouldUseBranchDrawingSymbols(t *testing.T) {
+	saved := branchDrawing
+	branchDrawing = true
+	defer func() { branchDrawing = saved }()
+	layout := state.NewLayout()
+	layout.Focus.Set(state.FocusCommits)
+	commits := NewCommits(layout, nil)
+	commits.SetItems([]Commit{
+		{Hash: "m1", Subject: "merge", Parents: []string{"a1", "b1"}},
+		{Hash: "a1", Subject: "main", Parents: []string{"root"}},
+		{Hash: "b1", Subject: "side", Parents: []string{"root"}},
+		{Hash: "root", Subject: "root"},
+	})
+
+	var spans []ranch.Span
+	collectLineSpans(commits.Render(), &spans)
+	texts := map[string]bool{}
+	for _, span := range spans {
+		texts[span.Text] = true
+	}
+	for _, want := range []string{"\uf5fc", "\uf5d0", "\uf5fb", "\uf5d1"} {
+		if !texts[want] {
+			t.Fatalf("branch drawing spans missing %q; got %v", want, texts)
+		}
+	}
+}
+
+func TestSetCommitGraphStyleShouldOverrideDetection(t *testing.T) {
+	saved := branchDrawing
+	defer func() { branchDrawing = saved }()
+	SetCommitGraphStyle("branch")
+	if !branchDrawing {
+		t.Fatal("branch style should enable branch drawing")
+	}
+	SetCommitGraphStyle("box")
+	if branchDrawing {
+		t.Fatal("box style should disable branch drawing")
+	}
+}
+
+func TestBuildGraphShouldConnectLinearHistory(t *testing.T) {
+	items := []Commit{
+		{Hash: "c3", Parents: []string{"c2"}},
+		{Hash: "c2", Parents: []string{"c1"}},
+		{Hash: "c1"},
+	}
+	rows, maxLanes := buildGraph(items)
+	if maxLanes != 1 || len(rows) != 3 {
+		t.Fatalf("lanes = %d rows = %d, want 1/3", maxLanes, len(rows))
+	}
+	if rows[0][0].edges != (graphEdges{down: true}) || !rows[0][0].node {
+		t.Fatalf("top row edges = %+v, want down node", rows[0][0].edges)
+	}
+	if rows[1][0].edges != (graphEdges{up: true, down: true}) {
+		t.Fatalf("middle row edges = %+v, want up/down", rows[1][0].edges)
+	}
+	if rows[2][0].edges != (graphEdges{up: true}) {
+		t.Fatalf("bottom row edges = %+v, want up", rows[2][0].edges)
 	}
 }
 
@@ -403,7 +532,7 @@ func TestPreviewShouldRewrapWhenLayoutWidthChanges(t *testing.T) {
 		t.Fatalf("wide wrapped rows = %d, want 1", got)
 	}
 
-	layout.Width.Set(55)
+	layout.Width.Set(30)
 	if got := len(preview.wrapped(lines)); got < 2 {
 		t.Fatalf("narrow wrapped rows = %d, want wrapped at narrow width", got)
 	}
@@ -437,18 +566,48 @@ func TestFooterRenderShouldShowPaneHint(t *testing.T) {
 	footer := NewFooter(layout, nil, nil)
 
 	layout.Focus.Set(state.FocusBranches)
-	if got := rendered(footer.Render()); !strings.Contains(got, "enter checkout") {
+	footer.SetHints([]string{"enter checkout", "b branches"})
+	if got := rendered(footer.Render()); !strings.Contains(got, "enter checkout") || !strings.Contains(got, "BRANCHES") {
 		t.Fatalf("branches hint missing:\n%s", got)
 	}
 
-	layout.Focus.Set(state.FocusCommits)
-	if got := rendered(footer.Render()); !strings.Contains(got, "scroll diff") {
-		t.Fatalf("commits hint missing:\n%s", got)
+	footer.SetLeader("ctrl+s", "c r review · c c commit")
+	if got := rendered(footer.Render()); !strings.Contains(got, "LEADER ctrl+s") || !strings.Contains(got, "c r review") {
+		t.Fatalf("leader chip missing:\n%s", got)
+	}
+	footer.SetLeader("", "")
+
+	footer.SetMode("REVIEW")
+	if got := rendered(footer.Render()); !strings.Contains(got, "REVIEW") {
+		t.Fatalf("mode chip missing:\n%s", got)
 	}
 
-	layout.Focus.Set(state.FocusFiles)
-	if got := rendered(footer.Render()); !strings.Contains(got, "d discard") {
-		t.Fatalf("files hint missing:\n%s", got)
+	footer.SetNotice("staged", false)
+	if got := rendered(footer.Render()); !strings.Contains(got, "✓ staged") {
+		t.Fatalf("success symbol missing:\n%s", got)
+	}
+}
+
+func TestFooterNoticeShouldAutoHide(t *testing.T) {
+	saved := noticeTimeout
+	noticeTimeout = 20 * time.Millisecond
+	defer func() { noticeTimeout = saved }()
+	footer := NewFooter(state.NewLayout(), nil, nil)
+
+	footer.SetNotice("unstaged internal/app/app.go", false)
+	if footer.Notice().Text == "" {
+		t.Fatal("notice should be set immediately")
+	}
+	time.Sleep(60 * time.Millisecond)
+	if footer.Notice().Text != "" {
+		t.Fatalf("notice = %q, want auto-hidden", footer.Notice().Text)
+	}
+
+	footer.SetNotice("first", false)
+	footer.SetNotice("second", false)
+	time.Sleep(60 * time.Millisecond)
+	if footer.Notice().Text != "" {
+		t.Fatalf("replacement notice should also auto-hide, got %q", footer.Notice().Text)
 	}
 }
 
@@ -458,7 +617,7 @@ func TestHeaderRenderShouldShowHeadAndSync(t *testing.T) {
 
 	got := rendered(header.Render())
 
-	for _, want := range []string{"demo", "main @ abc1234", "↑2 to push"} {
+	for _, want := range []string{"demo", "main", "abc1234", "↑2 to push"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("header missing %q:\n%s", want, got)
 		}
@@ -581,11 +740,36 @@ func TestFilesRenderShouldMergeTrackedAndUntrackedWithoutHeaders(t *testing.T) {
 	if strings.Contains(got, "Staged") || strings.Contains(got, "Unstaged") || strings.Contains(got, "Untracked") {
 		t.Fatalf("merged list should not show section headers:\n%s", got)
 	}
-	for _, want := range []string{"▸ M a.go", "  M b.go", "  ?? new.txt"} {
+	for _, want := range []string{"▸ M", " a.go", "  M", " b.go", "  ??", " new.txt"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("merged list missing %q:\n%s", want, got)
 		}
 	}
+}
+
+func fileRowStyles(e ranch.Element, name string) (code, text ranch.TextStyle, bg ranch.Color, ok bool) {
+	switch v := e.(type) {
+	case ranch.ScrollView:
+		return fileRowStyles(v.Child, name)
+	case ranch.Box:
+		for _, child := range v.Children {
+			t, isText := child.(ranch.Text)
+			if !isText || t.Child != " "+name || len(v.Children) < 2 {
+				continue
+			}
+			codeText, isCode := v.Children[0].(ranch.Text)
+			if !isCode {
+				continue
+			}
+			return codeText.Style, t.Style, v.Style.Background, true
+		}
+		for _, child := range v.Children {
+			if a, b, c, found := fileRowStyles(child, name); found {
+				return a, b, c, true
+			}
+		}
+	}
+	return ranch.TextStyle{}, ranch.TextStyle{}, ranch.ColorDefault, false
 }
 
 func TestFilesRenderShouldDimUntrackedRows(t *testing.T) {
@@ -593,20 +777,26 @@ func TestFilesRenderShouldDimUntrackedRows(t *testing.T) {
 	files.SetChanges(sampleChanges())
 
 	tree := files.Render()
-	untracked, ok := rowStyleOf(tree, "?? new.txt")
-	if !ok || !untracked.Dim {
-		t.Fatalf("untracked style = %+v/%v, want dim", untracked, ok)
+	code, name, _, ok := fileRowStyles(tree, "new.txt")
+	if !ok || !code.Dim {
+		t.Fatalf("untracked code style = %+v/%v, want dim", code, ok)
 	}
-	tracked, ok := rowStyleOf(tree, "M b.go")
-	if !ok || tracked.Dim || tracked.Color != ranch.ColorYellow {
-		t.Fatalf("tracked style = %+v/%v, want yellow non-dim", tracked, ok)
+	if name.Color != ranch.ColorHex(defaultFg) {
+		t.Fatalf("untracked name style = %+v, want default foreground", name)
+	}
+	code, name, _, ok = fileRowStyles(tree, "b.go")
+	if !ok || code.Dim || code.Color != ranch.ColorYellow {
+		t.Fatalf("tracked code style = %+v/%v, want yellow non-dim", code, ok)
+	}
+	if name.Color != ranch.ColorHex(defaultFg) || name.Bold {
+		t.Fatalf("tracked name style = %+v, want plain default", name)
 	}
 
 	files.SelectVisible(2)
 	tree = files.Render()
-	selected, ok := rowStyleOf(tree, "▸ ?? new.txt")
-	if !ok || selected.Dim || !selected.Bold || selected.Color != ranch.ColorDefault {
-		t.Fatalf("selected untracked style = %+v/%v, want bold default non-dim", selected, ok)
+	code, name, _, ok = fileRowStyles(tree, "new.txt")
+	if !ok || code.Dim || !code.Bold || code.Color != ranch.ColorDefault || !name.Bold {
+		t.Fatalf("selected untracked style = code %+v name %+v/%v, want bold default non-dim", code, name, ok)
 	}
 }
 
@@ -620,16 +810,16 @@ func TestFilesMarkShouldTrackSelectedFileAndShowMarker(t *testing.T) {
 	if strings.Contains(got, "●") {
 		t.Fatalf("marked row should not use a bullet marker:\n%s", got)
 	}
-	style, ok := rowStyleOf(files.Render(), "M a.go")
-	if !ok || style.Color != ranch.ColorDefault {
-		t.Fatalf("marked row style = %+v/%v, want terminal default color", style, ok)
+	code, name, bg, ok := fileRowStyles(files.Render(), "a.go")
+	if !ok || code.Color != ranch.ColorDefault || name.Color != ranch.ColorDefault {
+		t.Fatalf("marked row styles = code %+v name %+v/%v, want terminal default color", code, name, ok)
 	}
-	if bg := rowBackgroundOf(files.Render(), "M a.go"); bg != ranch.ColorHex(markedBackground) {
+	if bg != ranch.ColorHex(markedBackground) {
 		t.Fatalf("marked row background = %v, want %q", bg, markedBackground)
 	}
-	other, ok := rowStyleOf(files.Render(), "M b.go")
-	if !ok || other.Color != ranch.ColorYellow {
-		t.Fatalf("unmarked row style = %+v/%v, want yellow", other, ok)
+	code, _, _, ok = fileRowStyles(files.Render(), "b.go")
+	if !ok || code.Color != ranch.ColorYellow {
+		t.Fatalf("unmarked code style = %+v/%v, want yellow", code, ok)
 	}
 	marked := files.MarkedChanges()
 	if len(marked) != 1 || marked[0].Path != "a.go" {
@@ -679,13 +869,13 @@ func TestFilesMarkRangeShouldMarkRowsBetweenCursorAndAnchor(t *testing.T) {
 		t.Fatalf("marked = %+v, want a.go through new.txt", marked)
 	}
 	tree := files.Render()
-	for _, text := range []string{"M a.go", "M b.go", "?? new.txt"} {
-		if bg := rowBackgroundOf(tree, text); bg != ranch.ColorHex(markedBackground) {
-			t.Fatalf("%q background = %v, want %q", text, bg, markedBackground)
+	for _, name := range []string{"a.go", "b.go", "new.txt"} {
+		code, text, bg, ok := fileRowStyles(tree, name)
+		if !ok || bg != ranch.ColorHex(markedBackground) {
+			t.Fatalf("%q background = %v/%v, want %q", name, bg, ok, markedBackground)
 		}
-		style, ok := rowStyleOf(tree, text)
-		if !ok || style.Color != ranch.ColorDefault {
-			t.Fatalf("%q style = %+v/%v, want terminal default color", text, style, ok)
+		if code.Color != ranch.ColorDefault || text.Color != ranch.ColorDefault {
+			t.Fatalf("%q styles = code %+v name %+v, want terminal default color", name, code, text)
 		}
 	}
 }
@@ -796,4 +986,88 @@ func findFirstScroll(e ranch.Element) (ranch.ScrollView, bool) {
 		return v, true
 	}
 	return ranch.ScrollView{}, false
+}
+
+func TestSidebarShouldCollapseBelowCompactBreakpoint(t *testing.T) {
+	if got := SidebarWidth(79, state.DefaultSidebarWidth); got != 0 {
+		t.Fatalf("sidebar at 79 cols = %d, want 0", got)
+	}
+	if got := SidebarWidth(100, state.DefaultSidebarWidth); got != 30 {
+		t.Fatalf("sidebar at 100 cols = %d, want 30", got)
+	}
+	if got := SidebarWidth(160, state.DefaultSidebarWidth); got != state.DefaultSidebarWidth {
+		t.Fatalf("sidebar at 160 cols = %d, want default", got)
+	}
+}
+
+func TestPreviewRenderShouldUseFullWidthWhenCompact(t *testing.T) {
+	layout := state.NewLayout()
+	layout.Width.Set(70)
+	layout.Height.Set(24)
+	preview := NewPreview(layout)
+	lines := HighlightDiff("+x\n", "a.go")
+	preview.Set("Diff · a.go", lines, true)
+
+	if got := preview.contentWidth(lines); got != 70-2-1-gutterCols(gutterDigits(lines)) {
+		t.Fatalf("compact content width = %d, want full preview width", got)
+	}
+	if got := rendered(preview.Render()); !strings.Contains(got, "+x") {
+		t.Fatalf("compact preview missing content:\n%s", got)
+	}
+}
+
+func TestDiffRowShouldRenderLineNumberGutter(t *testing.T) {
+	lines := HighlightDiff("@@ -1,2 +1,2 @@\n-old\n+new\n keep\n", "a.go")
+	rows := diffRows(lines, 40, -1, nil, nil)
+
+	add := rows[2].(ranch.Spans)
+	if got := add.Lines[0][0].Text; got != "      1 " {
+		t.Fatalf("add gutter = %q, want %q", got, "      1 ")
+	}
+	del := rows[1].(ranch.Spans)
+	if got := del.Lines[0][0].Text; got != "  1     " {
+		t.Fatalf("del gutter = %q, want %q", got, "  1     ")
+	}
+	ctx := rows[3].(ranch.Spans)
+	if got := ctx.Lines[0][0].Text; got != "  2   2 " {
+		t.Fatalf("ctx gutter = %q, want %q", got, "  2   2 ")
+	}
+}
+
+func TestPreviewRenderShouldShowStatsInTitle(t *testing.T) {
+	preview := NewPreview(state.NewLayout())
+	preview.Set("Diff · a.go", HighlightDiff("@@ -1 +1 @@\n-old\n+new\n+more\n", "a.go"), true)
+	if got := preview.state.Stats.Get(); got != "+2 −1" {
+		t.Fatalf("stats = %q, want +2 −1", got)
+	}
+}
+
+func TestFilesRenderShouldShowReviewBadges(t *testing.T) {
+	files := NewFiles(state.NewLayout(), nil)
+	files.SetChanges(sampleChanges())
+	files.SetReviewBadges(map[string]ReviewBadge{
+		"a.go":    {Total: 3, Open: 2, Blockers: 1},
+		"b.go":    {Total: 1, Open: 1},
+		"new.txt": {Total: 2},
+	})
+	got := rendered(files.Render())
+	for _, want := range []string{"RM", "R?"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("row missing review code %q:\n%s", want, got)
+		}
+	}
+	for _, unwanted := range []string{"●", "✓", "● 1", "✓ 2"} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("file rows should not show %q badge:\n%s", unwanted, got)
+		}
+	}
+	if code, _, _, ok := fileRowStyles(files.Render(), "a.go"); !ok || code.Color != ranch.ColorRed {
+		t.Fatalf("blocker code style = %+v/%v, want red", code, ok)
+	}
+	if code, _, _, ok := fileRowStyles(files.Render(), "b.go"); !ok || code.Color != ranch.ColorYellow {
+		t.Fatalf("open code style = %+v/%v, want yellow", code, ok)
+	}
+	if code, _, _, ok := fileRowStyles(files.Render(), "new.txt"); !ok || code.Color != ranch.ColorGreen {
+		t.Fatalf("settled code style = %+v/%v, want green", code, ok)
+	}
 }

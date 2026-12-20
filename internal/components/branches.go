@@ -1,6 +1,7 @@
 package components
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/bluespada/ranch"
@@ -94,8 +95,11 @@ func (b *Branches) Render() ranch.Element {
 	for i, branch := range items {
 		rows = append(rows, listRow(i, cursor, focus == state.FocusBranches, branch.Name, branch.Current, b.onSelect))
 	}
+	if len(rows) == 0 {
+		rows = append(rows, ranch.Text{Style: ranch.TextStyle{Dim: true, Color: ranch.ColorBrightBlack}, Child: "No branches"})
+	}
 	return ranch.Box{
 		Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol},
-		Children: []ranch.Element{panel(state.FocusBranches, focus == state.FocusBranches, rows, height, b.state.ScrollPos)},
+		Children: []ranch.Element{panel(state.FocusBranches, focus == state.FocusBranches, fmt.Sprintf("Branches · %d", len(items)), rows, height, b.state.ScrollPos)},
 	}
 }

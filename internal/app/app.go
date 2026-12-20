@@ -57,7 +57,8 @@ type Repo interface {
 	ApplyCached(patch string, reverse bool) error
 	Conflicts() ([]string, error)
 	Reflog(limit int) ([]git.ReflogEntry, error)
-	ResetHard(hash string) error
+	ResetSoft(hash string) error
+	CommitParent(hash string) (string, error)
 	Root() string
 	GitDir() (string, error)
 }
@@ -90,7 +91,9 @@ type App struct {
 	reviewPath   string
 	reviewSaved  string
 	reviewIndex  int
-	keys         map[string]string
+	keys         *keymap
+	pending      string
+	pendingAt    time.Time
 }
 
 func New(repo Repo, repoName string) (*App, error) {
@@ -112,10 +115,12 @@ func New(repo Repo, repoName string) (*App, error) {
 	gitDir, _ := a.repo.GitDir()
 	cfg, cfgErr := config.Load(gitDir)
 	components.ApplyTheme(cfg.Theme)
-	a.keys = buildKeymap(cfg.Keys)
+	components.SetCommitGraphStyle(cfg.Graph)
+	a.keys = buildKeymapWithLeader(cfg.Keys, cfg.Leader)
 
 	loadErr := a.loadReview()
 	a.refreshCore()
+	a.refreshHints()
 	if loadErr != nil {
 		a.footer.SetNotice("review: "+loadErr.Error(), true)
 	}
@@ -157,15 +162,29 @@ func (a *App) refreshCore() {
 		a.footer.SetNotice("commits: "+err.Error(), true)
 		return
 	}
+	staged, unstaged, untracked := 0, 0, 0
+	for _, c := range status.Changes {
+		switch {
+		case c.Staged:
+			staged++
+		case c.Code == '?':
+			untracked++
+		default:
+			unstaged++
+		}
+	}
 	a.header.Set(components.HeaderInfo{
-		RepoName: a.repoName,
-		Branch:   status.Branch,
-		Head:     head,
-		Upstream: status.Upstream,
-		Ahead:    status.Ahead,
-		Behind:   status.Behind,
-		Detached: status.Detached,
-		Unborn:   status.Unborn,
+		RepoName:  a.repoName,
+		Branch:    status.Branch,
+		Head:      head,
+		Upstream:  status.Upstream,
+		Ahead:     status.Ahead,
+		Behind:    status.Behind,
+		Detached:  status.Detached,
+		Unborn:    status.Unborn,
+		Staged:    staged,
+		Unstaged:  unstaged,
+		Untracked: untracked,
 	})
 	a.files.SetChanges(status.Changes)
 	br := make([]components.Branch, 0, len(branches))
@@ -177,7 +196,7 @@ func (a *App) refreshCore() {
 	tracking := status.Upstream != "" && !status.Detached
 	for i, c := range commits {
 		pushed := tracking && i >= status.Ahead
-		cm = append(cm, components.Commit{Hash: c.Hash, Subject: c.Subject, Graph: c.Graph, Pushed: pushed})
+		cm = append(cm, components.Commit{Hash: c.Hash, Subject: c.Subject, Graph: c.Graph, Pushed: pushed, Merge: c.Merge, Parents: c.Parents})
 	}
 	a.allCommits = cm
 	a.applyCommitFilter()
@@ -474,22 +493,26 @@ func (a *App) setFocus(focus state.Focus) {
 		return
 	}
 	a.layout.Focus.Set(focus)
+	a.refreshHints()
 	a.requestPreview(true)
 }
 
 func (a *App) selectFile() {
 	a.layout.Focus.Set(state.FocusFiles)
+	a.refreshHints()
 	a.requestPreview(true)
 }
 
 func (a *App) selectBranch(index int) {
 	a.layout.Focus.Set(state.FocusBranches)
+	a.refreshHints()
 	a.branches.Select(index)
 	a.requestPreview(true)
 }
 
 func (a *App) selectCommit(index int) {
 	a.layout.Focus.Set(state.FocusCommits)
+	a.refreshHints()
 	a.commits.Select(index)
 	a.requestPreview(true)
 }
@@ -506,14 +529,15 @@ func (a *App) toggleStage() {
 		a.stageMarked(marked)
 		return
 	}
-	if a.files.Activate() {
-		a.requestPreview(true)
-		return
-	}
-	c, ok := a.files.Selected()
+	selection, ok := a.files.Selection()
 	if !ok {
 		return
 	}
+	if selection.Dir {
+		a.toggleStageFolder(selection.Path)
+		return
+	}
+	c := selection.Change
 	if blockers := a.openBlockersFor(c.Path); blockers > 0 {
 		a.footer.SetNotice(fmt.Sprintf("blocked by %d open blocker comment(s) on %s", blockers, c.Path), true)
 		return
@@ -536,6 +560,61 @@ func (a *App) toggleStage() {
 		} else {
 			a.footer.SetNotice("staged "+c.Path, false)
 		}
+	})
+}
+
+func (a *App) toggleStageFolder(path string) {
+	changes := make([]git.Change, 0)
+	for _, c := range a.files.Changes() {
+		if path == "" || c.Path == path || strings.HasPrefix(c.Path, path+"/") {
+			changes = append(changes, c)
+		}
+	}
+	if len(changes) == 0 {
+		return
+	}
+	allStaged := true
+	for _, c := range changes {
+		if !c.Staged {
+			allStaged = false
+			break
+		}
+	}
+	label := path
+	if label == "" {
+		label = "/"
+	}
+	if allStaged {
+		a.run(func() {
+			for _, c := range changes {
+				if err := a.repo.Unstage(c.Path); err != nil {
+					a.footer.SetNotice("unstage: "+err.Error(), true)
+					return
+				}
+			}
+			a.refreshCore()
+			a.footer.SetNotice(fmt.Sprintf("unstaged %d files in %s", len(changes), label), false)
+		})
+		return
+	}
+	if blockers := a.openBlockersForMarked(changes); blockers > 0 {
+		a.footer.SetNotice(fmt.Sprintf("blocked by %d open blocker comment(s)", blockers), true)
+		return
+	}
+	a.run(func() {
+		staged := 0
+		for _, c := range changes {
+			if c.Staged {
+				continue
+			}
+			if err := a.repo.Stage(c.Path); err != nil {
+				a.footer.SetNotice("stage: "+err.Error(), true)
+				return
+			}
+			staged++
+		}
+		a.refreshCore()
+		a.footer.SetNotice(fmt.Sprintf("staged %d files in %s", staged, label), false)
 	})
 }
 
@@ -616,16 +695,13 @@ func (a *App) startAmend() {
 
 func (a *App) enter() {
 	if a.footer.Editing() {
-		a.commit()
 		return
 	}
 	switch a.layout.Focus.Get() {
 	case state.FocusFiles:
 		if a.files.Activate() {
 			a.requestPreview(true)
-			return
 		}
-		a.toggleStage()
 	case state.FocusBranches:
 		a.checkout()
 	}
@@ -665,25 +741,38 @@ func (a *App) startCommit() {
 		return
 	}
 	a.footer.ClearNotice()
-	a.footer.SetEditing(true)
+	editor := components.NewCommitEditor(a.header.Info().Branch)
+	ranch.ShowModal(ranch.Modal{
+		Content: editor,
+		OnClose: func(result any) {
+			draft, ok := result.(components.CommitDraft)
+			if !ok {
+				return
+			}
+			a.commitDraft(draft)
+		},
+	})
 }
 
-func (a *App) commit() {
-	message := strings.TrimSpace(a.footer.Draft())
-	if message == "" {
-		a.footer.SetNotice("commit message is empty", true)
-		return
+func (a *App) commitDraft(draft components.CommitDraft) {
+	message := draft.Title
+	if draft.Description != "" {
+		message += "\n\n" + draft.Description
 	}
 	a.run(func() {
 		if err := a.repo.Commit(message); err != nil {
 			a.footer.SetNotice("commit: "+err.Error(), true)
 			return
 		}
-		a.footer.SetEditing(false)
-		a.footer.SetDraft("")
 		a.refreshCore()
-		a.footer.SetNotice("committed: "+firstLine(message), false)
+		a.footer.SetNotice("committed: "+draft.Title, false)
 	})
+}
+
+func (a *App) commit() {
+	if a.footer.Editing() {
+		a.commitDraft(components.CommitDraft{Title: strings.TrimSpace(a.footer.Draft())})
+	}
 }
 
 func (a *App) escape() {
@@ -726,13 +815,18 @@ func (a *App) toggleLineMode() {
 		return
 	}
 	a.preview.EnterLineMode()
+	a.preview.SetRangeAll(false)
 	a.lineMode.Store(true)
-	a.footer.SetNotice("line mode: j/k move · v range · x pick · space apply · esc exit", false)
+	a.footer.SetMode("STAGE")
+	a.refreshHints()
+	a.footer.ClearNotice()
 }
 
 func (a *App) exitLineMode() {
 	a.lineMode.Store(false)
 	a.preview.ExitLineMode()
+	a.footer.SetMode("")
+	a.refreshHints()
 	a.footer.ClearNotice()
 }
 
@@ -826,11 +920,63 @@ func (a *App) OnKey(key ranch.Key) bool {
 		ranch.Quit()
 		return true
 	}
-	action, ok := a.keys[keySig(key)]
+	if a.pending != "" && time.Since(a.pendingAt) > pendingTimeout {
+		a.clearPending()
+	}
+	if a.pending != "" {
+		next := a.pending + " " + keySig(key)
+		if action, ok := a.keys.table[next]; ok {
+			a.clearPending()
+			return a.runAction(action)
+		}
+		if a.keys.prefixes[next] {
+			a.pending = next
+			a.pendingAt = time.Now()
+			a.footer.SetLeader(a.keys.display(next), a.keys.continuations(next))
+			return true
+		}
+		a.clearPending()
+		return true
+	}
+	if !a.footer.Editing() && a.keys.prefixes[keySig(key)] {
+		a.pending = keySig(key)
+		a.pendingAt = time.Now()
+		a.footer.SetLeader(a.keys.display(a.pending), a.keys.continuations(a.pending))
+		return true
+	}
+	action, ok := a.keys.table[keySig(key)]
 	if !ok {
 		return false
 	}
 	return a.runAction(action)
+}
+
+func (a *App) clearPending() {
+	a.pending = ""
+	a.footer.SetLeader("", "")
+}
+
+func (a *App) toggleExpand() {
+	a.layout.Expanded.Set(!a.layout.Expanded.Get())
+}
+
+func (a *App) refreshHints() {
+	actions := []string{"stage", "discard", "commit", "mark", "review_mode", "help"}
+	switch a.layout.Focus.Get() {
+	case state.FocusBranches:
+		actions = []string{"enter", "branch_menu", "fetch", "push", "help"}
+	case state.FocusCommits:
+		actions = []string{"undo", "filter", "review_mode", "help"}
+	}
+	if a.lineMode.Load() {
+		a.footer.SetHints([]string{"j/k move", "v range", "x pick", "space apply", "esc exit"})
+		return
+	}
+	if a.reviewMode.Load() {
+		a.footer.SetHints([]string{"c comment", "t severity", "r status", "n/p next", "V verdict", "i summary", "e export", "y copy", "w save", "esc exit"})
+		return
+	}
+	a.footer.SetHints(a.keys.hints(actions))
 }
 
 func firstLine(text string) string {

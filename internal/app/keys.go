@@ -4,10 +4,15 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/bluespada/ranch"
 	"github.com/bluespada/sit/internal/state"
 )
+
+const defaultLeader = "ctrl+s"
+
+const pendingTimeout = 800 * time.Millisecond
 
 type keyBinding struct {
 	action string
@@ -24,27 +29,29 @@ var defaultBindings = []keyBinding{
 	{"focus_files", []string{"1"}},
 	{"focus_branches", []string{"2"}},
 	{"focus_commits", []string{"3"}},
-	{"stage", []string{"space"}},
-	{"commit", []string{"c"}},
+	{"stage", []string{"space", "ctrl+s a"}},
+	{"commit", []string{"c", "ctrl+s c c"}},
 	{"enter", []string{"enter"}},
 	{"escape", []string{"esc"}},
 	{"quit", []string{"q", "shift+q"}},
 	{"refresh", []string{"r"}},
-	{"discard", []string{"d"}},
+	{"discard", []string{"d", "ctrl+s d"}},
 	{"mark", []string{"x"}},
-	{"branch_menu", []string{"b"}},
-	{"fetch", []string{"f"}},
-	{"push", []string{"p"}},
-	{"pull", []string{"shift+p"}},
-	{"stash", []string{"s"}},
+	{"branch_menu", []string{"b", "ctrl+s b"}},
+	{"fetch", []string{"f", "ctrl+s f"}},
+	{"push", []string{"p", "ctrl+s p"}},
+	{"pull", []string{"shift+p", "ctrl+s shift+p"}},
+	{"stash", []string{"s", "ctrl+s s"}},
 	{"line_mode", []string{"v"}},
-	{"review_mode", []string{"shift+r"}},
+	{"review_mode", []string{"shift+r", "ctrl+s c r"}},
+	{"reset_review", []string{"shift+x"}},
 	{"amend", []string{"shift+a"}},
-	{"undo", []string{"u"}},
-	{"conflicts", []string{"m"}},
+	{"undo", []string{"u", "ctrl+s z"}},
+	{"conflicts", []string{"m", "ctrl+s m"}},
 	{"filter", []string{"/"}},
 	{"sidebar_shrink", []string{"["}},
 	{"sidebar_grow", []string{"]"}},
+	{"expand_panel", []string{"z"}},
 	{"help", []string{"?"}},
 	{"preview_down", []string{"shift+j", "pgdown"}},
 	{"preview_up", []string{"shift+k", "pgup"}},
@@ -52,17 +59,99 @@ var defaultBindings = []keyBinding{
 	{"range_up", []string{"shift+up"}},
 }
 
+var actionLabels = map[string]string{
+	"down":           "move down",
+	"up":             "move up",
+	"top":            "first",
+	"bottom":         "last",
+	"panel_next":     "next panel",
+	"panel_prev":     "previous panel",
+	"focus_files":    "files",
+	"focus_branches": "branches",
+	"focus_commits":  "commits",
+	"stage":          "stage",
+	"commit":         "commit",
+	"enter":          "open",
+	"escape":         "cancel",
+	"quit":           "quit",
+	"refresh":        "refresh",
+	"discard":        "discard",
+	"mark":           "mark",
+	"branch_menu":    "branches",
+	"fetch":          "fetch",
+	"push":           "push",
+	"pull":           "pull",
+	"stash":          "stash",
+	"line_mode":      "line staging",
+	"review_mode":    "review",
+	"reset_review":   "reset review (file/folder/all)",
+	"amend":          "amend",
+	"undo":           "undo commit",
+	"conflicts":      "conflicts",
+	"filter":         "filter",
+	"sidebar_shrink": "sidebar narrower",
+	"sidebar_grow":   "sidebar wider",
+	"expand_panel":   "expand panel",
+	"help":           "help",
+	"preview_down":   "scroll diff down",
+	"preview_up":     "scroll diff up",
+	"range_down":     "mark range down",
+	"range_up":       "mark range up",
+}
+
+type keymap struct {
+	table    map[string]string
+	prefixes map[string]bool
+	primary  map[string]string
+	leader   string
+}
+
 func keySig(key ranch.Key) string {
 	return fmt.Sprintf("%d:%d", key.Mods, key.Code)
 }
 
-func buildKeymap(overrides map[string]string) map[string]string {
-	table := map[string]string{}
+func parseSequence(spec string) ([]ranch.Key, bool) {
+	fields := strings.Fields(spec)
+	if len(fields) == 0 {
+		return nil, false
+	}
+	keys := make([]ranch.Key, 0, len(fields))
+	for _, field := range fields {
+		key, ok := ParseKey(field)
+		if !ok {
+			return nil, false
+		}
+		keys = append(keys, key)
+	}
+	return keys, true
+}
+
+func seqSig(keys []ranch.Key) string {
+	parts := make([]string, len(keys))
+	for i, key := range keys {
+		parts[i] = keySig(key)
+	}
+	return strings.Join(parts, " ")
+}
+
+func buildKeymap(overrides map[string]string) *keymap {
+	return buildKeymapWithLeader(overrides, defaultLeader)
+}
+
+func buildKeymapWithLeader(overrides map[string]string, leader string) *keymap {
+	if leader == "" {
+		leader = defaultLeader
+	}
+	leader = strings.ToLower(strings.TrimSpace(leader))
+	km := &keymap{
+		table:    map[string]string{},
+		prefixes: map[string]bool{},
+		primary:  map[string]string{},
+		leader:   leader,
+	}
 	for _, binding := range defaultBindings {
 		for _, spec := range binding.keys {
-			if key, ok := ParseKey(strings.TrimSpace(spec)); ok {
-				table[keySig(key)] = binding.action
-			}
+			km.add(binding.action, withLeader(spec, leader), true)
 		}
 	}
 	actions := make([]string, 0, len(overrides))
@@ -75,18 +164,157 @@ func buildKeymap(overrides map[string]string) map[string]string {
 		if override == "" {
 			continue
 		}
-		for sig, mapped := range table {
-			if mapped == action {
-				delete(table, sig)
-			}
-		}
+		km.remove(action)
 		for _, spec := range strings.Split(override, ",") {
-			if key, ok := ParseKey(strings.TrimSpace(spec)); ok {
-				table[keySig(key)] = action
-			}
+			km.add(action, withLeader(strings.TrimSpace(spec), leader), false)
 		}
 	}
-	return table
+	return km
+}
+
+func withLeader(spec, leader string) string {
+	spec = strings.ToLower(strings.TrimSpace(spec))
+	if leader == defaultLeader {
+		return spec
+	}
+	if strings.HasPrefix(spec, defaultLeader+" ") {
+		return leader + spec[len(defaultLeader):]
+	}
+	return spec
+}
+
+func (km *keymap) add(action, spec string, keepPrimary bool) {
+	keys, ok := parseSequence(spec)
+	if !ok {
+		return
+	}
+	km.table[seqSig(keys)] = action
+	for i := 1; i < len(keys); i++ {
+		km.prefixes[seqSig(keys[:i])] = true
+	}
+	if !keepPrimary {
+		km.primary[action] = strings.TrimSpace(spec)
+		return
+	}
+	if _, exists := km.primary[action]; !exists {
+		km.primary[action] = strings.TrimSpace(spec)
+	}
+}
+
+func (km *keymap) remove(action string) {
+	for sig, mapped := range km.table {
+		if mapped == action {
+			delete(km.table, sig)
+		}
+	}
+	delete(km.primary, action)
+}
+
+func (km *keymap) display(sig string) string {
+	parts := strings.Split(sig, " ")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		out = append(out, keyPartName(part))
+	}
+	return strings.Join(out, " ")
+}
+
+func keyPartName(sig string) string {
+	mods, code, ok := strings.Cut(sig, ":")
+	if !ok {
+		return sig
+	}
+	var mod ranch.Mods
+	fmt.Sscanf(mods, "%d", &mod)
+	var value int
+	fmt.Sscanf(code, "%d", &value)
+	var prefix strings.Builder
+	if mod&ranch.ModCtrl != 0 {
+		prefix.WriteString("ctrl+")
+	}
+	if mod&ranch.ModAlt != 0 {
+		prefix.WriteString("alt+")
+	}
+	if mod&ranch.ModShift != 0 {
+		if value >= 32 && value < 127 {
+			prefix.WriteString("shift+")
+		}
+	}
+	name := keyCodeName(ranch.KeyCode(value))
+	if prefix.Len() == 0 {
+		return strings.ToLower(name)
+	}
+	return strings.ToLower(prefix.String()) + name
+}
+
+func keyCodeName(code ranch.KeyCode) string {
+	switch code {
+	case ranch.KeyEnter:
+		return "enter"
+	case ranch.KeyEsc:
+		return "esc"
+	case ranch.KeyTab:
+		return "tab"
+	case ranch.KeySpace:
+		return "space"
+	case ranch.KeyUp:
+		return "up"
+	case ranch.KeyDown:
+		return "down"
+	case ranch.KeyLeft:
+		return "left"
+	case ranch.KeyRight:
+		return "right"
+	case ranch.KeyHome:
+		return "home"
+	case ranch.KeyEnd:
+		return "end"
+	case ranch.KeyPgUp:
+		return "pgup"
+	case ranch.KeyPgDown:
+		return "pgdown"
+	case ranch.KeyBackspace:
+		return "backspace"
+	case ranch.KeyDelete:
+		return "delete"
+	}
+	return string(rune(code))
+}
+
+func (km *keymap) hints(actions []string) []string {
+	out := make([]string, 0, len(actions))
+	for _, action := range actions {
+		spec, ok := km.primary[action]
+		if !ok {
+			continue
+		}
+		label := actionLabels[action]
+		if label == "" {
+			label = action
+		}
+		out = append(out, spec+" "+label)
+	}
+	return out
+}
+
+func (km *keymap) continuations(prefix string) string {
+	parts := make([]string, 0)
+	for sig, action := range km.table {
+		if !strings.HasPrefix(sig, prefix+" ") {
+			continue
+		}
+		rest := strings.TrimPrefix(sig, prefix+" ")
+		if strings.Contains(rest, " ") {
+			continue
+		}
+		label := actionLabels[action]
+		if label == "" {
+			label = action
+		}
+		parts = append(parts, keyPartName(rest)+" "+label)
+	}
+	slices.Sort(parts)
+	return strings.Join(parts, " · ")
 }
 
 func ParseKey(spec string) (ranch.Key, bool) {
@@ -210,7 +438,13 @@ func (a *App) runAction(action string) bool {
 	case "amend":
 		a.startAmend()
 	case "undo":
-		a.undo()
+		if a.layout.Focus.Get() == state.FocusCommits {
+			a.undoCommit()
+		} else {
+			a.undo()
+		}
+	case "reset_review":
+		a.resetReviewScope()
 	case "conflicts":
 		a.openConflicts()
 	case "filter":
@@ -219,6 +453,8 @@ func (a *App) runAction(action string) bool {
 		a.ResizeSidebar(-2)
 	case "sidebar_grow":
 		a.ResizeSidebar(2)
+	case "expand_panel":
+		a.toggleExpand()
 	case "help":
 		a.toggleHelp()
 	case "preview_down":
