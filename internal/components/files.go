@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/bluespada/ranch"
 	"github.com/bluespada/sit/internal/state"
@@ -36,6 +37,11 @@ type Files struct {
 	state    FilesState
 	layout   *state.Layout
 	onSelect func()
+
+	mu           sync.Mutex
+	rowCache     []fileRow
+	rowChanges   uint64
+	rowCollapsed uint64
 }
 
 type FileSelection struct {
@@ -76,7 +82,19 @@ func (f *Files) SetReviewBadges(badges map[string]ReviewBadge) {
 func (f *Files) Cursor() int { return f.state.Cursor.Get() }
 
 func (f *Files) rows() []fileRow {
-	return buildFileRows(f.Changes(), f.state.Collapsed.Get())
+	changes := f.Changes()
+	collapsed := f.state.Collapsed.Get()
+	changesVersion := f.state.Changes.Version()
+	collapsedVersion := f.state.Collapsed.Version()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.rowCache != nil && f.rowChanges == changesVersion && f.rowCollapsed == collapsedVersion {
+		return f.rowCache
+	}
+	f.rowCache = buildFileRows(changes, collapsed)
+	f.rowChanges = changesVersion
+	f.rowCollapsed = collapsedVersion
+	return f.rowCache
 }
 
 func (f *Files) Selection() (FileSelection, bool) {
@@ -297,14 +315,26 @@ func (f *Files) Render() ranch.Element {
 	review := f.state.Review.Use()
 	focus := f.layout.Focus.Use()
 	height := f.layout.FilesHeight.Use()
-	rows := buildFileRows(changes, collapsed)
-	elements := fileRowElements(rows, cursor, focus == state.FocusFiles, f, collapsed, marks, review)
-	if len(changes) == 0 {
-		elements = []ranch.Element{ranch.Text{Style: ranch.TextStyle{Dim: true, Color: ranch.ColorBrightBlack}, Child: "Working tree clean"}}
+	focused := focus == state.FocusFiles
+	rows := f.rows()
+	count := len(rows)
+	if count == 0 {
+		count = 1
+	}
+	row := func(i int) ranch.Element {
+		if len(rows) == 0 {
+			return ranch.Text{Style: ranch.TextStyle{Dim: true, Color: ranch.ColorBrightBlack}, Child: "Working tree clean"}
+		}
+		r := rows[i]
+		selected := focused && cursor == i
+		if r.kind == rowDir {
+			return dirRow(r, selected, i, collapsed[r.path], f)
+		}
+		return changeRowFor(r, selected, i, marks[r.path], review[r.path], f)
 	}
 	return ranch.Box{
 		Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol},
-		Children: []ranch.Element{panel(state.FocusFiles, focus == state.FocusFiles, fmt.Sprintf("Files · %d", len(changes)), elements, height, f.state.ScrollPos)},
+		Children: []ranch.Element{panel(state.FocusFiles, focused, fmt.Sprintf("Files · %d", len(changes)), count, row, height, f.state.ScrollPos)},
 	}
 }
 
@@ -364,19 +394,6 @@ func buildFileRows(changes []git.Change, collapsed map[string]bool) []fileRow {
 		walk(buildPathTree(changes, indices), depth, "")
 	}
 	return rows
-}
-
-func fileRowElements(rows []fileRow, cursor int, focused bool, f *Files, collapsed map[string]bool, marks map[string]bool, review map[string]ReviewBadge) []ranch.Element {
-	out := make([]ranch.Element, 0, len(rows))
-	for i, row := range rows {
-		selected := focused && cursor == i
-		if row.kind == rowDir {
-			out = append(out, dirRow(row, selected, i, collapsed[row.path], f))
-			continue
-		}
-		out = append(out, changeRowFor(row, selected, i, marks[row.path], review[row.path], f))
-	}
-	return out
 }
 
 func dirRow(row fileRow, selected bool, sel int, isCollapsed bool, f *Files) ranch.Element {
@@ -482,7 +499,7 @@ func rowCode(code byte, badge ReviewBadge) string {
 	return "R" + codeText(code)
 }
 
-func panel(focus state.Focus, focused bool, label string, rows []ranch.Element, height int, offset *ranch.Store[int]) ranch.Element {
+func panel(focus state.Focus, focused bool, label string, count int, row func(int) ranch.Element, height int, offset *ranch.Store[int]) ranch.Element {
 	if label == "" {
 		label = focus.Title()
 	}
@@ -501,17 +518,16 @@ func panel(focus state.Focus, focused bool, label string, rows []ranch.Element, 
 			Color:  color,
 		},
 		Children: []ranch.Element{
-			ranch.ScrollView{
+			ranch.ListView{
 				Style: ranch.ScrollStyle{
 					Height:    max(height-2, 1),
 					ScrollBar: ranch.ScrollBarThin,
 					HideAfter: scrollBarIdle,
 				},
-				Offset: offset,
-				Child: ranch.Box{
-					Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol},
-					Children: rows,
-				},
+				Count:     count,
+				RowHeight: 1,
+				Offset:    offset,
+				Row:       row,
 			},
 		},
 	}

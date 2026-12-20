@@ -37,8 +37,20 @@ type Status struct {
 }
 
 type Branch struct {
-	Name    string
-	Current bool
+	Name     string
+	Current  bool
+	When     int64
+	Worktree string
+}
+
+type Worktree struct {
+	Path     string
+	Head     string
+	Branch   string
+	Bare     bool
+	Detached bool
+	Locked   bool
+	Prunable bool
 }
 
 type Commit struct {
@@ -156,11 +168,43 @@ func (r *Runner) Head() (string, error) {
 }
 
 func (r *Runner) Branches() ([]Branch, error) {
-	out, err := r.run("branch", "--format=%(HEAD)%00%(refname:short)")
+	out, err := r.run("for-each-ref", "--sort=-committerdate", "--format=%(refname:short)%00%(committerdate:unix)%00%(HEAD)", "refs/heads")
 	if err != nil {
 		return nil, err
 	}
 	return parseBranches(out), nil
+}
+
+func (r *Runner) Worktrees() ([]Worktree, error) {
+	out, err := r.run("worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	return parseWorktrees(out), nil
+}
+
+func (r *Runner) WorktreeAdd(path, branch string, create bool) error {
+	if create {
+		_, err := r.run("worktree", "add", "-b", branch, path, "HEAD")
+		return err
+	}
+	_, err := r.run("worktree", "add", path, branch)
+	return err
+}
+
+func (r *Runner) WorktreeRemove(path string, force bool) error {
+	args := []string{"worktree", "remove"}
+	if force {
+		args = append(args, "--force")
+	}
+	args = append(args, path)
+	_, err := r.run(args...)
+	return err
+}
+
+func (r *Runner) WorktreePrune() error {
+	_, err := r.run("worktree", "prune")
+	return err
 }
 
 func (r *Runner) Log(limit int) ([]Commit, error) {
@@ -542,13 +586,60 @@ func parseBranches(out string) []Branch {
 		if line == "" {
 			continue
 		}
-		head, name, ok := strings.Cut(line, "\x00")
-		if !ok || name == "" {
+		parts := strings.Split(line, "\x00")
+		if len(parts) < 3 || parts[0] == "" {
 			continue
 		}
-		branches = append(branches, Branch{Name: name, Current: strings.TrimSpace(head) == "*"})
+		when, _ := strconv.ParseInt(parts[1], 10, 64)
+		branches = append(branches, Branch{
+			Name:    parts[0],
+			When:    when,
+			Current: strings.TrimSpace(parts[2]) == "*",
+		})
 	}
 	return branches
+}
+
+func parseWorktrees(out string) []Worktree {
+	var list []Worktree
+	var cur *Worktree
+	flush := func() {
+		if cur != nil {
+			list = append(list, *cur)
+			cur = nil
+		}
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			flush()
+			continue
+		}
+		key, value, _ := strings.Cut(line, " ")
+		if key == "worktree" {
+			flush()
+			cur = &Worktree{Path: value}
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		switch key {
+		case "HEAD":
+			cur.Head = value
+		case "branch":
+			cur.Branch = strings.TrimPrefix(value, "refs/heads/")
+		case "bare":
+			cur.Bare = true
+		case "detached":
+			cur.Detached = true
+		case "locked":
+			cur.Locked = true
+		case "prunable":
+			cur.Prunable = true
+		}
+	}
+	flush()
+	return list
 }
 
 func parseLog(out string) []Commit {

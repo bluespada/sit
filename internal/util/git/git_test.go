@@ -108,13 +108,18 @@ func TestParseStatusShouldKeepSpacesInPath(t *testing.T) {
 }
 
 func TestParseBranchesShouldMarkCurrentBranch(t *testing.T) {
-	out := "*\x00main\n \x00dev\n"
+	out := "main\x001700000000\x00*\ndev\x001700000100\x00 \n"
 
 	got := parseBranches(out)
-	want := []Branch{{Name: "main", Current: true}, {Name: "dev", Current: false}}
 
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Fatalf("branches = %+v, want %+v", got, want)
+	if len(got) != 2 {
+		t.Fatalf("branches = %+v, want 2", got)
+	}
+	if got[0].Name != "main" || !got[0].Current || got[0].When != 1700000000 {
+		t.Fatalf("first branch = %+v, want current main with date", got[0])
+	}
+	if got[1].Name != "dev" || got[1].Current || got[1].When != 1700000100 {
+		t.Fatalf("second branch = %+v, want dev with date", got[1])
 	}
 }
 

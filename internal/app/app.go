@@ -28,6 +28,10 @@ type Repo interface {
 	Status() (git.Status, error)
 	Head() (string, error)
 	Branches() ([]git.Branch, error)
+	Worktrees() ([]git.Worktree, error)
+	WorktreeAdd(path, branch string, create bool) error
+	WorktreeRemove(path string, force bool) error
+	WorktreePrune() error
 	Log(limit int) ([]git.Commit, error)
 	LogGraph(limit int) ([]git.Commit, error)
 	Diff(change git.Change) (string, error)
@@ -76,6 +80,7 @@ type App struct {
 	header   *components.Header
 	files    *components.Files
 	branches *components.Branches
+	branchVw *components.BranchView
 	commits  *components.Commits
 	preview  *components.Preview
 	footer   *components.Footer
@@ -86,6 +91,10 @@ type App struct {
 	previewAfter func(d time.Duration, fn func()) (stop func())
 	lineMode     atomic.Bool
 	reviewMode   atomic.Bool
+	branchView   *ranch.Store[bool]
+	allBranches  []components.Branch
+	branchFilter string
+	worktreeDir  string
 	jobs         chan func()
 	stop         chan struct{}
 	tickerStop   chan struct{}
@@ -113,6 +122,8 @@ func New(repo Repo, repoName string) (*App, error) {
 	a.header = components.NewHeader(a.layout)
 	a.files = components.NewFiles(a.layout, a.selectFile)
 	a.branches = components.NewBranches(a.layout, a.selectBranch)
+	a.branchVw = components.NewBranchView(a.layout, a.selectBranch)
+	a.branchView = ranch.NewStore(false)
 	a.commits = components.NewCommits(a.layout, a.selectCommit)
 	a.preview = components.NewPreview(a.layout)
 	a.footer = components.NewFooter(a.layout, a.SetDraft, a.toggleHelp)
@@ -124,6 +135,7 @@ func New(repo Repo, repoName string) (*App, error) {
 	cfg, cfgErr := config.Load(gitDir)
 	components.ApplyTheme(cfg.Theme)
 	components.SetCommitGraphStyle(cfg.Graph)
+	a.worktreeDir = cfg.WorktreeRoot()
 	a.keys = buildKeymapWithLeader(cfg.Keys, cfg.Leader)
 
 	loadErr := a.loadReview()
@@ -195,11 +207,32 @@ func (a *App) refreshCore() {
 		Untracked: untracked,
 	})
 	a.files.SetChanges(status.Changes)
+	worktrees, _ := a.repo.Worktrees()
+	wtOf := map[string]string{}
+	for _, wt := range worktrees {
+		if wt.Branch == "" {
+			continue
+		}
+		rel := "."
+		if r, err := filepath.Rel(a.repo.Root(), wt.Path); err == nil {
+			rel = r
+		}
+		wtOf[wt.Branch] = rel
+	}
 	br := make([]components.Branch, 0, len(branches))
 	for _, b := range branches {
-		br = append(br, components.Branch{Name: b.Name, Current: b.Current})
+		entry := components.Branch{Name: b.Name, Current: b.Current, Age: formatAge(b.When)}
+		if rel, ok := wtOf[b.Name]; ok && !b.Current {
+			entry.Worktree = rel
+		}
+		if b.Current {
+			entry.Ahead = status.Ahead
+			entry.Behind = status.Behind
+		}
+		br = append(br, entry)
 	}
-	a.branches.SetItems(br)
+	a.allBranches = br
+	a.applyBranchFilter()
 	cm := make([]components.Commit, 0, len(commits))
 	tracking := status.Upstream != "" && !status.Detached
 	for i, c := range commits {
@@ -243,6 +276,43 @@ func (a *App) confirm(title, message string, onYes func()) {
 			}
 		},
 	})
+}
+
+func formatAge(unix int64) string {
+	if unix <= 0 {
+		return ""
+	}
+	d := time.Since(time.Unix(unix, 0))
+	switch {
+	case d < time.Minute:
+		return "now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	case d < 30*24*time.Hour:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	case d < 365*24*time.Hour:
+		return fmt.Sprintf("%dmo", int(d.Hours()/24/30))
+	default:
+		return fmt.Sprintf("%dy", int(d.Hours()/24/365))
+	}
+}
+
+func (a *App) applyBranchFilter() {
+	filtered := a.allBranches
+	if a.branchFilter != "" {
+		needle := strings.ToLower(a.branchFilter)
+		filtered = make([]components.Branch, 0, len(a.allBranches))
+		for _, b := range a.allBranches {
+			if strings.Contains(strings.ToLower(b.Name), needle) {
+				filtered = append(filtered, b)
+			}
+		}
+	}
+	a.branches.SetItems(filtered)
+	a.branchVw.SetItems(filtered)
+	a.branchVw.SetFilter(a.branchFilter)
 }
 
 func (a *App) applyCommitFilter() {
@@ -715,7 +785,7 @@ func (a *App) enter() {
 			a.toggleReviewMode()
 		}
 	case state.FocusBranches:
-		a.checkout()
+		a.openBranchView()
 	case state.FocusCommits:
 		a.openCommitMenu()
 	}
@@ -981,6 +1051,9 @@ func (a *App) applyLineDiscard() {
 }
 
 func (a *App) OnKey(key ranch.Key) bool {
+	if a.branchView.Get() {
+		return a.branchViewKey(key)
+	}
 	if a.lineMode.Load() {
 		return a.lineKey(key)
 	}
@@ -1035,9 +1108,13 @@ func (a *App) refreshHints() {
 	actions := []string{"stage", "discard", "commit", "mark", "review_mode", "help"}
 	switch a.layout.Focus.Get() {
 	case state.FocusBranches:
-		actions = []string{"enter", "delete_branch", "branch_menu", "fetch", "help"}
+		actions = []string{"enter", "create", "delete_branch", "branch_menu", "fetch", "help"}
 	case state.FocusCommits:
 		actions = []string{"enter", "undo", "redo", "filter", "help"}
+	}
+	if a.branchView.Get() {
+		a.footer.SetHints([]string{"j/k move", "enter checkout", "a create", "d delete", "b menu", "/ filter", "esc back"})
+		return
 	}
 	if a.lineMode.Load() {
 		a.footer.SetHints([]string{"j/k move", "v range", "x pick", "space apply", "esc exit"})

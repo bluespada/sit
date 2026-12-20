@@ -11,7 +11,7 @@ func BenchmarkParseStatus(b *testing.B) {
 }
 
 func BenchmarkParseBranches(b *testing.B) {
-	out := "*\x00main\n \x00dev\n \x00feature/test\n"
+	out := "main\x001700000000\x00*\ndev\x001700000100\x00 \nfeature/test\x001700000200\x00 \n"
 	for b.Loop() {
 		_ = parseBranches(out)
 	}

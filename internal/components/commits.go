@@ -5,6 +5,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/bluespada/ranch"
 	"github.com/bluespada/sit/internal/state"
@@ -83,6 +84,24 @@ type Commits struct {
 	state    CommitsState
 	layout   *state.Layout
 	onSelect func(index int)
+
+	mu         sync.Mutex
+	graphRows  [][]graphCell
+	graphLanes int
+	graphVer   uint64
+	graphReady bool
+}
+
+func (c *Commits) graph(items []Commit) ([][]graphCell, int) {
+	version := c.state.Items.Version()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.graphReady && c.graphVer == version {
+		return c.graphRows, c.graphLanes
+	}
+	rows, lanes := buildGraph(items)
+	c.graphRows, c.graphLanes, c.graphVer, c.graphReady = rows, lanes, version, true
+	return rows, lanes
 }
 
 func NewCommits(layout *state.Layout, onSelect func(int)) *Commits {
@@ -374,11 +393,19 @@ func (c *Commits) Render() ranch.Element {
 	cursor := c.state.Cursor.Use()
 	focus := c.layout.Focus.Use()
 	height := c.layout.CommitsHeight.Use()
-	graphRows, maxLanes := buildGraph(items)
-	rows := make([]ranch.Element, 0, len(items))
-	for i, commit := range items {
+	graphRows, maxLanes := c.graph(items)
+	focused := focus == state.FocusCommits
+	count := len(items)
+	if count == 0 {
+		count = 1
+	}
+	row := func(i int) ranch.Element {
+		if len(items) == 0 {
+			return ranch.Text{Style: ranch.TextStyle{Dim: true, Color: ranch.ColorBrightBlack}, Child: "No commits match"}
+		}
+		commit := items[i]
 		marker := "  "
-		selected := focus == state.FocusCommits && cursor == i
+		selected := focused && cursor == i
 		if selected {
 			marker = "▸ "
 		}
@@ -395,7 +422,7 @@ func (c *Commits) Render() ranch.Element {
 			subjectStyle.Bold = true
 		}
 		index := i
-		rows = append(rows, ranch.Box{
+		return ranch.Box{
 			Style: boxStyle,
 			OnClick: func() {
 				if c.onSelect != nil {
@@ -413,13 +440,10 @@ func (c *Commits) Render() ranch.Element {
 					Child: " " + commit.Subject,
 				},
 			},
-		})
-	}
-	if len(rows) == 0 {
-		rows = append(rows, ranch.Text{Style: ranch.TextStyle{Dim: true, Color: ranch.ColorBrightBlack}, Child: "No commits match"})
+		}
 	}
 	return ranch.Box{
 		Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol},
-		Children: []ranch.Element{panel(state.FocusCommits, focus == state.FocusCommits, fmt.Sprintf("Commits · %d", len(items)), rows, height, c.state.ScrollPos)},
+		Children: []ranch.Element{panel(state.FocusCommits, focused, fmt.Sprintf("Commits · %d", len(items)), count, row, height, c.state.ScrollPos)},
 	}
 }

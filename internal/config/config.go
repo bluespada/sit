@@ -4,13 +4,22 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type Config struct {
-	Leader string            `json:"leader"`
-	Graph  string            `json:"graph"`
-	Theme  map[string]string `json:"theme"`
-	Keys   map[string]string `json:"keys"`
+	Leader      string            `json:"leader"`
+	Graph       string            `json:"graph"`
+	WorktreeDir string            `json:"worktree_dir"`
+	Theme       map[string]string `json:"theme"`
+	Keys        map[string]string `json:"keys"`
+}
+
+func (c Config) WorktreeRoot() string {
+	if strings.TrimSpace(c.WorktreeDir) == "" {
+		return ".worktree"
+	}
+	return c.WorktreeDir
 }
 
 func Load(gitDir string) (Config, error) {

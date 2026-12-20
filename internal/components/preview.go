@@ -52,6 +52,14 @@ type Preview struct {
 	cacheComments uint64
 	cacheWidth    int
 	cache         []DiffLine
+	refsValid     bool
+	refsLines     uint64
+	refsComments  uint64
+	refsBase      int
+	refsEff       int
+	refsHeight    int
+	refs          []previewRowRef
+	refsWrapped   []DiffLine
 	rangeAll      bool
 }
 
@@ -699,6 +707,16 @@ func (p *Preview) rows(lines []DiffLine, comments []PreviewComment) ([]DiffLine,
 	_, height := p.layout.Dimensions()
 	inner := previewInner(height)
 	rowWidth := max(p.previewWidth()-2, 4)
+	linesVersion := p.state.Lines.Version()
+	commentsVersion := p.state.Comments.Version()
+	p.mu.Lock()
+	if p.refsValid && p.refsLines == linesVersion && p.refsComments == commentsVersion && p.refsBase == rowWidth && p.refsHeight == inner {
+		wrapped, refs, eff := p.refsWrapped, p.refs, p.refsEff
+		p.mu.Unlock()
+		return wrapped, refs, eff
+	}
+	p.mu.Unlock()
+	baseWidth := rowWidth
 	boxes := buildBoxes(lines, comments)
 	wrapped := p.wrapped(lines, rowWidth, comments)
 	refs := buildPreviewRefs(wrapped, boxes, rowWidth)
@@ -707,6 +725,9 @@ func (p *Preview) rows(lines []DiffLine, comments []PreviewComment) ([]DiffLine,
 		wrapped = p.wrapped(lines, rowWidth, comments)
 		refs = buildPreviewRefs(wrapped, boxes, rowWidth)
 	}
+	p.mu.Lock()
+	p.refs, p.refsWrapped, p.refsLines, p.refsComments, p.refsBase, p.refsEff, p.refsHeight, p.refsValid = refs, wrapped, linesVersion, commentsVersion, baseWidth, rowWidth, inner, true
+	p.mu.Unlock()
 	return wrapped, refs, rowWidth
 }
 

@@ -35,8 +35,9 @@ A terminal UI for reviewing git changes and code, written in Go with
   one line; box borders take the blocker color while an open blocker exists.
 - Multi-select in the files panel: mark files with `x` or a range with
   `shift+↑/↓`, then stage, unstage, discard, or preview the set in one action.
-- Branch management (create, rename, merge, delete), fetch/pull/push, stash
-  push/pop/drop, amend, and reflog undo.
+- Branch management (create, rename, merge, delete), worktree management
+  (create, list, remove, prune; default directory `.worktree`), fetch/pull/push,
+  stash push/pop/apply/drop, amend, and reflog undo.
 - Hunk and line staging from the diff preview through `git apply --cached`.
 - Merge conflict resolver: choose ours or theirs per block.
 - Diff preview with Chroma syntax highlighting, per-file lexers in commit and
@@ -128,10 +129,22 @@ Every panel:
 
 Branches panel:
 
-- `enter`: checkout the selected branch.
+- `enter`: open the full-screen branches view (branch list with `◉` current /
+  `○` branch / `●` linked worktree nodes and `├─`/`╰─` connectors, filter line,
+  `a` create, `enter` checkout, `d` delete, `b` menu, `/` filter, `esc` back).
+- `space`: checkout the selected branch.
+- `a`: open the create popup: `Name`, `Kind` (`branch` or `worktree`), and for a
+  worktree a `Path` prefilled `<worktree_dir>/<name>` (default `.worktree`).
+  `tab` switches fields, `enter` on Kind toggles, `enter` on Name/Path or
+  `ctrl+enter` creates, `esc` cancels.
 - `d` / `shift+d`: delete the selected branch (`git branch -D`), behind a
   confirmation popup; refuses the current branch.
-- `b`: branch menu: create, rename, merge, delete.
+- `b`: branch menu: create branch, create worktree, rename, merge, delete,
+  remove worktree, prune worktrees.
+
+Rows show the branch age (`21h`, `3d`), `*` for the current branch with `↑n` /
+`↓n` ahead/behind, and `(worktree)` or `(worktree <path>)` when a branch is
+checked out in another worktree.
 
 Commits panel:
 
@@ -204,6 +217,7 @@ refused until it is resolved or marked `wontfix`.
 {
   "leader": "ctrl+s",
   "graph": "auto",
+  "worktree_dir": ".worktree",
   "theme": {
     "added_bg": "#1F3A2D",
     "removed_bg": "#3A2126",
@@ -220,6 +234,9 @@ refused until it is resolved or marked `wontfix`.
 kitty/ghostty), `branch` (force the connected branch-drawing glyphs), or `box`
 (force the plain `○ ◎ │ ─` symbols).
 
+`worktree_dir` is the directory new worktrees are placed under, relative to the
+repository root (default `.worktree`).
+
 `leader` remaps the prefix used by every chord binding (`"leader": "ctrl+space"`
 makes `ctrl+s c c` become `ctrl+space c c`). Key specs may be key sequences:
 whitespace-separated keys, each a rune or a name, optionally prefixed with
@@ -232,7 +249,7 @@ Theme keys: `default_fg`, `header_dim`, `hunk`, `hash`, `added`, `removed`,
 Key overrides replace an action's default keys. Actions: `down`, `up`, `top`,
 `bottom`, `panel_next`, `panel_prev`, `focus_files`, `focus_branches`,
 `focus_commits`, `stage`, `commit`, `enter`, `escape`, `quit`, `refresh`,
-`discard`, `mark`, `branch_menu`, `fetch`, `push`, `pull`, `stash`,
+`discard`, `mark`, `branch_menu`, `create`, `fetch`, `push`, `pull`, `stash`,
 `line_mode`, `review_mode`, `amend`, `undo`, `conflicts`, `filter`,
 `sidebar_shrink`, `sidebar_grow`, `expand_panel`, `help`, `preview_down`,
 `preview_up`, `range_down`, `range_up`. Key specs use a single rune or a name

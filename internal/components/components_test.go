@@ -1,6 +1,7 @@
 package components
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -248,7 +249,7 @@ func TestBranchesRenderShouldShowCurrentAndMove(t *testing.T) {
 		t.Fatalf("cursor = %d, want 1", got)
 	}
 	got := rendered(branches.Render())
-	for _, want := range []string{"main", "▸ dev", " *"} {
+	for _, want := range []string{"main", "dev", "▸ ", " *"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("branches view missing %q:\n%s", want, got)
 		}
@@ -291,6 +292,14 @@ func rowColorOf(e ranch.Element, text string) (ranch.Color, bool) {
 	switch v := e.(type) {
 	case ranch.ScrollView:
 		return rowColorOf(v.Child, text)
+	case ranch.ListView:
+		for i := 0; i < v.Count; i++ {
+			if row := v.Row(i); row != nil {
+				if got, ok := rowColorOf(row, text); ok {
+					return got, true
+				}
+			}
+		}
 	case ranch.Box:
 		for _, child := range v.Children {
 			if got, ok := rowColorOf(child, text); ok {
@@ -309,6 +318,14 @@ func rowStyleOf(e ranch.Element, text string) (ranch.TextStyle, bool) {
 	switch v := e.(type) {
 	case ranch.ScrollView:
 		return rowStyleOf(v.Child, text)
+	case ranch.ListView:
+		for i := 0; i < v.Count; i++ {
+			if row := v.Row(i); row != nil {
+				if got, ok := rowStyleOf(row, text); ok {
+					return got, true
+				}
+			}
+		}
 	case ranch.Box:
 		for _, child := range v.Children {
 			if got, ok := rowStyleOf(child, text); ok {
@@ -362,6 +379,12 @@ func collectLineSpans(e ranch.Element, out *[]ranch.Span) {
 		}
 	case ranch.ScrollView:
 		collectLineSpans(v.Child, out)
+	case ranch.ListView:
+		for i := 0; i < v.Count; i++ {
+			if row := v.Row(i); row != nil {
+				collectLineSpans(row, out)
+			}
+		}
 	case ranch.Spans:
 		for _, line := range v.Lines {
 			*out = append(*out, line...)
@@ -499,6 +522,69 @@ func findPreviewList(e ranch.Element) (ranch.ListView, bool) {
 		}
 	}
 	return ranch.ListView{}, false
+}
+
+func TestSidebarPanelsShouldVirtualizeRowsWithListView(t *testing.T) {
+	layout := state.NewLayout()
+	layout.Width.Set(120)
+	layout.Height.Set(30)
+	files := NewFiles(layout, nil)
+	changes := make([]git.Change, 0, 200)
+	for i := range 200 {
+		changes = append(changes, git.Change{Path: fmt.Sprintf("file%03d.go", i), Code: 'M'})
+	}
+	files.SetChanges(changes)
+	if list, ok := findFirstScroll(files.Render()); !ok || list.Count != 200 || list.RowHeight != 1 {
+		t.Fatalf("files list = count %d rowHeight %d ok %v, want 200 rows of height 1", list.Count, list.RowHeight, ok)
+	}
+	branches := NewBranches(layout, nil)
+	items := make([]Branch, 0, 50)
+	for i := range 50 {
+		items = append(items, Branch{Name: fmt.Sprintf("branch%02d", i)})
+	}
+	branches.SetItems(items)
+	if list, ok := findFirstScroll(branches.Render()); !ok || list.Count != 50 || list.RowHeight != 1 {
+		t.Fatalf("branches list = count %d rowHeight %d ok %v, want 50 rows of height 1", list.Count, list.RowHeight, ok)
+	}
+	commits := NewCommits(layout, nil)
+	cs := make([]Commit, 0, 50)
+	for i := range 50 {
+		cs = append(cs, Commit{Hash: fmt.Sprintf("h%02d", i), Subject: "subject"})
+	}
+	commits.SetItems(cs)
+	if list, ok := findFirstScroll(commits.Render()); !ok || list.Count != 50 || list.RowHeight != 1 {
+		t.Fatalf("commits list = count %d rowHeight %d ok %v, want 50 rows of height 1", list.Count, list.RowHeight, ok)
+	}
+}
+
+func TestFilesRowsShouldCacheBetweenRenders(t *testing.T) {
+	files := NewFiles(state.NewLayout(), nil)
+	files.SetChanges(sampleChanges())
+	first := files.rows()
+	second := files.rows()
+	if len(first) == 0 || &first[0] != &second[0] {
+		t.Fatal("files rows should be cached while changes and collapse state are unchanged")
+	}
+	files.ToggleCollapsed("internal")
+	third := files.rows()
+	if len(third) > 0 && &third[0] == &first[0] {
+		t.Fatal("files rows should rebuild after a collapse change")
+	}
+}
+
+func TestPreviewRowsShouldCacheRefs(t *testing.T) {
+	layout := state.NewLayout()
+	layout.Width.Set(120)
+	layout.Height.Set(30)
+	preview := NewPreview(layout)
+	lines := HighlightDiff("+a\n+b\n", "a.go")
+	preview.Set("Diff · a.go", lines, true)
+
+	_, refs1, _ := preview.rows(lines, nil)
+	_, refs2, _ := preview.rows(lines, nil)
+	if len(refs1) == 0 || &refs1[0] != &refs2[0] {
+		t.Fatal("preview refs should be cached between frames")
+	}
 }
 
 func TestPreviewSetShouldResetOrClampScroll(t *testing.T) {
@@ -763,6 +849,14 @@ func fileRowStyles(e ranch.Element, name string) (code, text ranch.TextStyle, bg
 	switch v := e.(type) {
 	case ranch.ScrollView:
 		return fileRowStyles(v.Child, name)
+	case ranch.ListView:
+		for i := 0; i < v.Count; i++ {
+			if row := v.Row(i); row != nil {
+				if a, b, c, found := fileRowStyles(row, name); found {
+					return a, b, c, true
+				}
+			}
+		}
 	case ranch.Box:
 		for _, child := range v.Children {
 			t, isText := child.(ranch.Text)
@@ -843,6 +937,14 @@ func rowBackgroundOf(e ranch.Element, text string) ranch.Color {
 	switch v := e.(type) {
 	case ranch.ScrollView:
 		return rowBackgroundOf(v.Child, text)
+	case ranch.ListView:
+		for i := 0; i < v.Count; i++ {
+			if row := v.Row(i); row != nil {
+				if bg := rowBackgroundOf(row, text); bg != ranch.ColorDefault {
+					return bg
+				}
+			}
+		}
 	case ranch.Box:
 		for _, child := range v.Children {
 			if t, ok := child.(ranch.Text); ok && strings.Contains(t.Child, text) {
@@ -986,7 +1088,7 @@ func TestHelpModalKeysShouldConsumeAndClose(t *testing.T) {
 	}
 }
 
-func findFirstScroll(e ranch.Element) (ranch.ScrollView, bool) {
+func findFirstScroll(e ranch.Element) (ranch.ListView, bool) {
 	switch v := e.(type) {
 	case ranch.Box:
 		for _, child := range v.Children {
@@ -994,10 +1096,10 @@ func findFirstScroll(e ranch.Element) (ranch.ScrollView, bool) {
 				return s, true
 			}
 		}
-	case ranch.ScrollView:
+	case ranch.ListView:
 		return v, true
 	}
-	return ranch.ScrollView{}, false
+	return ranch.ListView{}, false
 }
 
 func TestSidebarShouldCollapseBelowCompactBreakpoint(t *testing.T) {
@@ -1156,5 +1258,86 @@ func TestFilesRenderShouldShowReviewBadges(t *testing.T) {
 	}
 	if code, _, _, ok := fileRowStyles(files.Render(), "new.txt"); !ok || code.Color != ranch.ColorGreen {
 		t.Fatalf("settled code style = %+v/%v, want green", code, ok)
+	}
+}
+
+func TestBranchesRenderShouldShowAgeWorktreeAndAhead(t *testing.T) {
+	layout := state.NewLayout()
+	layout.Focus.Set(state.FocusBranches)
+	branches := NewBranches(layout, nil)
+	branches.SetItems([]Branch{
+		{Name: "main", Current: true, Ahead: 5, Age: "3d"},
+		{Name: "feat", Age: "21h", Worktree: ".worktree/feat"},
+		{Name: "old", Age: "5d", Worktree: "."},
+	})
+
+	got := rendered(branches.Render())
+	for _, want := range []string{"main", "↑5", "21h", "(worktree .worktree/feat)", "(worktree)"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("branches view missing %q:\n%s", want, got)
+		}
+	}
+	if color, ok := rowColorOf(branches.Render(), "*"); !ok || color != ranch.ColorGreen {
+		t.Fatalf("current marker color = %v/%v, want green", color, ok)
+	}
+}
+
+func TestBranchViewRenderShouldShowGraphSymbols(t *testing.T) {
+	layout := state.NewLayout()
+	layout.Width.Set(120)
+	layout.Height.Set(30)
+	view := NewBranchView(layout, nil)
+	view.SetItems([]Branch{
+		{Name: "main", Current: true, Ahead: 2},
+		{Name: "feat", Age: "1d", Worktree: ".worktree/feat"},
+		{Name: "old", Age: "5d", Worktree: "."},
+	})
+
+	got := rendered(view.Render())
+	for _, want := range []string{"◉", "○", "├─ ", "╰─ ", "●", ".worktree/feat", "(main worktree)", "↑2", "1d"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("branch view missing %q:\n%s", want, got)
+		}
+	}
+	box, ok := view.Render().(ranch.Box)
+	if !ok {
+		t.Fatal("branch view is not a box")
+	}
+	outline, ok := box.Style.Border.(ranch.BorderOutline)
+	if !ok || outline.BorderLabel != "Branches · 3" {
+		t.Fatalf("branch view title = %q, want Branches · 3", outline.BorderLabel)
+	}
+}
+
+func TestCreateEditorShouldToggleKindAndDefaultPath(t *testing.T) {
+	editor := NewCreateEditor(".worktree", false)
+	got := rendered(editor.Render())
+	for _, want := range []string{"▸ branch", "worktree", "tab switch"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("create editor missing %q:\n%s", want, got)
+		}
+	}
+	editor.Name.Set("feat")
+	editor.OnKey(ranch.Key{Code: ranch.KeyTab})
+	editor.OnKey(ranch.Key{Code: ranch.KeyEnter})
+	if editor.Kind.Get() != 1 {
+		t.Fatalf("kind = %d, want worktree", editor.Kind.Get())
+	}
+	if path := editor.Path.Get(); path != ".worktree/feat" {
+		t.Fatalf("path = %q, want .worktree/feat", path)
+	}
+	got = rendered(editor.Render())
+	for _, want := range []string{"▸ worktree", "input:.worktree/feat"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("worktree editor missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestCreateEditorShouldRequireName(t *testing.T) {
+	editor := NewCreateEditor(".worktree", false)
+	editor.OnKey(ranch.Key{Code: ranch.KeyEnter})
+	if got := editor.Error.Get(); got != "name is required" {
+		t.Fatalf("error = %q, want name is required", got)
 	}
 }

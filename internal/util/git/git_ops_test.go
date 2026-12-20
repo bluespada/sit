@@ -162,6 +162,11 @@ func TestOpsShouldPassExpectedArgs(t *testing.T) {
 		{"amend", func(r *Runner) error { return r.AmendCommit("msg") }, "commit --amend -m msg"},
 		{"stashpop", func(r *Runner) error { return r.StashPop("stash@{0}") }, "stash pop stash@{0}"},
 		{"stashdrop", func(r *Runner) error { return r.StashDrop("stash@{0}") }, "stash drop stash@{0}"},
+		{"worktree-add-new", func(r *Runner) error { return r.WorktreeAdd("/wt", "feat", true) }, "worktree add -b feat /wt HEAD"},
+		{"worktree-add-existing", func(r *Runner) error { return r.WorktreeAdd("/wt", "feat", false) }, "worktree add /wt feat"},
+		{"worktree-remove", func(r *Runner) error { return r.WorktreeRemove("/wt", false) }, "worktree remove /wt"},
+		{"worktree-remove-force", func(r *Runner) error { return r.WorktreeRemove("/wt", true) }, "worktree remove --force /wt"},
+		{"worktree-prune", func(r *Runner) error { return r.WorktreePrune() }, "worktree prune"},
 	}
 	for _, tc := range cases {
 		runner, args := recordingRunner("")
@@ -171,6 +176,44 @@ func TestOpsShouldPassExpectedArgs(t *testing.T) {
 		if got := strings.Join(*args, " "); got != tc.want {
 			t.Fatalf("%s args = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestBranchesShouldReadForEachRefWithDates(t *testing.T) {
+	runner, args := recordingRunner("main\x001700000000\x00*\ndev\x001700000100\x00 \n")
+
+	got, err := runner.Branches()
+
+	if err != nil {
+		t.Fatalf("Branches: %v", err)
+	}
+	if len(got) != 2 || got[0].Name != "main" || !got[0].Current || got[0].When != 1700000000 {
+		t.Fatalf("branches = %+v", got)
+	}
+	want := "for-each-ref --sort=-committerdate --format=%(refname:short)%00%(committerdate:unix)%00%(HEAD) refs/heads"
+	if strings.Join(*args, " ") != want {
+		t.Fatalf("args = %q, want %q", strings.Join(*args, " "), want)
+	}
+}
+
+func TestParseWorktreesShouldReadPorcelainBlocks(t *testing.T) {
+	out := "worktree /repo\nHEAD abc1234\nbranch refs/heads/main\n\n" +
+		"worktree /repo/.worktree/feat\nHEAD def5678\nbranch refs/heads/feat\nlocked\nprunable\n\n" +
+		"worktree /repo/detached\nHEAD 1234567\ndetached\n"
+
+	got := parseWorktrees(out)
+
+	if len(got) != 3 {
+		t.Fatalf("worktrees = %d, want 3: %+v", len(got), got)
+	}
+	if got[0].Path != "/repo" || got[0].Branch != "main" || got[0].Head != "abc1234" {
+		t.Fatalf("first = %+v", got[0])
+	}
+	if got[1].Path != "/repo/.worktree/feat" || got[1].Branch != "feat" || !got[1].Locked || !got[1].Prunable {
+		t.Fatalf("second = %+v", got[1])
+	}
+	if got[2].Path != "/repo/detached" || !got[2].Detached || got[2].Branch != "" {
+		t.Fatalf("third = %+v", got[2])
 	}
 }
 

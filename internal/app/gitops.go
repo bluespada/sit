@@ -91,6 +91,9 @@ func (a *App) openBranchMenu() {
 				a.gitOp("branch", func() error { return a.repo.CreateBranch(name) }, "switched to "+name)
 			})
 		},
+	}, {
+		label: "Create worktree…",
+		run:   func() { a.openCreateEditor(true) },
 	}}
 	if selected != "" {
 		choices = append(choices, menuChoice{
@@ -123,6 +126,17 @@ func (a *App) openBranchMenu() {
 			},
 		})
 	}
+	if branch, ok := a.branches.Selected(); ok && branch.Worktree != "" {
+		target := branch
+		choices = append(choices, menuChoice{
+			label: "Remove worktree " + branch.Worktree,
+			run:   func() { a.removeWorktree(target) },
+		})
+	}
+	choices = append(choices, menuChoice{
+		label: "Prune worktrees",
+		run:   func() { a.pruneWorktrees() },
+	})
 	title := "Branch"
 	if selected != "" {
 		title = "Branch · " + selected

@@ -15,8 +15,12 @@ type BranchesState struct {
 }
 
 type Branch struct {
-	Name    string
-	Current bool
+	Name     string
+	Current  bool
+	Age      string
+	Worktree string
+	Ahead    int
+	Behind   int
 }
 
 type Branches struct {
@@ -60,6 +64,69 @@ func (b *Branches) SetItems(items []Branch) {
 	b.state.Cursor.Set(clamp(b.Cursor(), 0, max(len(items)-1, 0)))
 }
 
+func worktreeTag(path string) string {
+	if path == "" {
+		return ""
+	}
+	if path == "." {
+		return "(worktree)"
+	}
+	return "(worktree " + path + ")"
+}
+
+func branchRow(index, cursor int, focused bool, branch Branch, onSelect func(int)) ranch.Element {
+	selected := focused && cursor == index
+	boxStyle := ranch.BoxStyle{Flex: ranch.StyleFlexRow}
+	nameStyle := ranch.TextStyle{Color: ranch.ColorHex(defaultFg)}
+	if selected {
+		boxStyle.Background = ranch.ColorHex(selectedBackground)
+		nameStyle.Bold = true
+	}
+	marker := "  "
+	if selected {
+		marker = "▸ "
+	}
+	age := fmt.Sprintf("%3s ", branch.Age)
+	ageStyle := ranch.TextStyle{Color: ranch.ColorHex(headerDim)}
+	if branch.Current {
+		age = "  * "
+		ageStyle = ranch.TextStyle{Bold: true, Color: ranch.ColorGreen}
+	}
+	children := []ranch.Element{
+		ranch.Text{Style: clipped(ranch.TextStyle{Color: ranch.ColorHex(defaultFg)}), Child: marker},
+		ranch.Text{Style: clipped(ageStyle), Child: age},
+		ranch.Text{Style: clipped(nameStyle), Child: " " + branch.Name},
+	}
+	if branch.Ahead > 0 {
+		children = append(children, ranch.Text{
+			Style: clipped(ranch.TextStyle{Color: ranch.ColorHex(hashColor)}),
+			Child: fmt.Sprintf(" ↑%d", branch.Ahead),
+		})
+	}
+	if branch.Behind > 0 {
+		children = append(children, ranch.Text{
+			Style: clipped(ranch.TextStyle{Color: ranch.ColorHex(removedColor)}),
+			Child: fmt.Sprintf(" ↓%d", branch.Behind),
+		})
+	}
+	if tag := worktreeTag(branch.Worktree); tag != "" {
+		children = append(children, ranch.Text{
+			Style: clipped(ranch.TextStyle{Color: ranch.ColorHex(commentMinorColor)}),
+			Child: " " + tag,
+		})
+	}
+	i := index
+	return ranch.Box{
+		Style: boxStyle,
+		OnClick: func() {
+			if onSelect != nil {
+				onSelect(i)
+			}
+		},
+		Children: children,
+	}
+}
+
 func (b *Branches) innerHeight() int { return max(b.layout.BranchesHeight.Get()-2, 1) }
 
 func (b *Branches) Select(index int) {
@@ -91,15 +158,19 @@ func (b *Branches) Render() ranch.Element {
 	cursor := b.state.Cursor.Use()
 	focus := b.layout.Focus.Use()
 	height := b.layout.BranchesHeight.Use()
-	rows := make([]ranch.Element, 0, len(items))
-	for i, branch := range items {
-		rows = append(rows, listRow(i, cursor, focus == state.FocusBranches, branch.Name, branch.Current, b.onSelect))
+	focused := focus == state.FocusBranches
+	count := len(items)
+	if count == 0 {
+		count = 1
 	}
-	if len(rows) == 0 {
-		rows = append(rows, ranch.Text{Style: ranch.TextStyle{Dim: true, Color: ranch.ColorBrightBlack}, Child: "No branches"})
+	row := func(i int) ranch.Element {
+		if len(items) == 0 {
+			return ranch.Text{Style: ranch.TextStyle{Dim: true, Color: ranch.ColorBrightBlack}, Child: "No branches"}
+		}
+		return branchRow(i, cursor, focused, items[i], b.onSelect)
 	}
 	return ranch.Box{
 		Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol},
-		Children: []ranch.Element{panel(state.FocusBranches, focus == state.FocusBranches, fmt.Sprintf("Branches · %d", len(items)), rows, height, b.state.ScrollPos)},
+		Children: []ranch.Element{panel(state.FocusBranches, focused, fmt.Sprintf("Branches · %d", len(items)), count, row, height, b.state.ScrollPos)},
 	}
 }

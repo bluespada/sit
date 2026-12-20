@@ -38,6 +38,7 @@ var defaultBindings = []keyBinding{
 	{"discard", []string{"d", "ctrl+s d"}},
 	{"mark", []string{"x"}},
 	{"branch_menu", []string{"b", "ctrl+s b"}},
+	{"create", []string{"a"}},
 	{"delete_branch", []string{"shift+d"}},
 	{"fetch", []string{"f", "ctrl+s f"}},
 	{"push", []string{"p", "ctrl+s p"}},
@@ -80,6 +81,7 @@ var actionLabels = map[string]string{
 	"discard":        "discard",
 	"mark":           "mark",
 	"branch_menu":    "branches",
+	"create":         "create branch/worktree",
 	"delete_branch":  "delete branch",
 	"fetch":          "fetch",
 	"push":           "push",
@@ -410,7 +412,11 @@ func (a *App) runAction(action string) bool {
 	case "focus_commits":
 		a.setFocus(state.FocusCommits)
 	case "stage":
-		a.toggleStage()
+		if a.layout.Focus.Get() == state.FocusBranches {
+			a.checkout()
+		} else {
+			a.toggleStage()
+		}
 	case "commit":
 		a.startCommit()
 	case "enter":
@@ -433,6 +439,8 @@ func (a *App) runAction(action string) bool {
 		a.toggleMark()
 	case "branch_menu":
 		a.openBranchMenu()
+	case "create":
+		a.openCreateEditor(false)
 	case "fetch":
 		a.fetch()
 	case "push":

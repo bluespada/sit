@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,8 +10,8 @@ import (
 	"time"
 
 	"github.com/bluespada/ranch"
-	"github.com/bluespada/ranch/pkg/rentest"
 	"github.com/bluespada/sit/internal/components"
+	"github.com/bluespada/sit/internal/rentest"
 	"github.com/bluespada/sit/internal/review"
 	"github.com/bluespada/sit/internal/state"
 	"github.com/bluespada/sit/internal/util/git"
@@ -39,6 +40,7 @@ type fakeRepo struct {
 	commitParent string
 	head         string
 	stashShow    string
+	worktrees    []git.Worktree
 }
 
 func newFakeRepo() *fakeRepo {
@@ -83,6 +85,18 @@ func (f *fakeRepo) Head() (string, error) {
 }
 
 func (f *fakeRepo) Branches() ([]git.Branch, error) { return f.branches, nil }
+
+func (f *fakeRepo) Worktrees() ([]git.Worktree, error) { return f.worktrees, nil }
+
+func (f *fakeRepo) WorktreeAdd(path, branch string, create bool) error {
+	return f.recordAction(fmt.Sprintf("worktreeadd %s %s %t", path, branch, create))
+}
+
+func (f *fakeRepo) WorktreeRemove(path string, force bool) error {
+	return f.recordAction(fmt.Sprintf("worktreeremove %s %t", path, force))
+}
+
+func (f *fakeRepo) WorktreePrune() error { return f.recordAction("worktreeprune") }
 
 func (f *fakeRepo) Log(limit int) ([]git.Commit, error) { return f.commits, nil }
 
@@ -529,6 +543,7 @@ func TestEnterOnBranchShouldCheckoutSelectedBranch(t *testing.T) {
 	press(t, app, 'j')
 
 	press(t, app, ranch.KeyEnter)
+	press(t, app, ranch.KeyEnter)
 
 	if !repo.hasCall("checkout dev") {
 		t.Fatalf("calls = %q, want checkout dev", repo.calls)
@@ -544,6 +559,7 @@ func TestEnterOnCurrentBranchShouldNotCheckout(t *testing.T) {
 	app := mustNewApp(t, repo)
 	press(t, app, '2')
 
+	press(t, app, ranch.KeyEnter)
 	press(t, app, ranch.KeyEnter)
 
 	if repo.hasCall("checkout main") {
@@ -604,13 +620,11 @@ func TestCommitShouldRecordTitle(t *testing.T) {
 	defer h.Close()
 
 	h.Key('c')
+	waitText(t, h, "Summary")
 	h.Type("feat: x")
 	h.Key(ranch.KeyEnter)
-	app.sync()
+	waitCall(t, h, repo, "commit feat: x")
 
-	if !repo.hasCall("commit feat: x") {
-		t.Fatalf("calls = %q, want commit feat: x", repo.calls)
-	}
 	if notice := noticeOf(app); notice.Error || !strings.Contains(notice.Text, "committed: feat: x") {
 		t.Fatalf("notice = %+v, want committed", notice)
 	}
@@ -635,7 +649,9 @@ func TestCommitShouldRejectEmptyTitle(t *testing.T) {
 	defer h.Close()
 
 	h.Key('c')
+	waitText(t, h, "Summary")
 	h.Key(ranch.KeyEnter)
+	waitText(t, h, "title is required")
 
 	if got := h.Text(); !strings.Contains(got, "title is required") {
 		t.Fatalf("empty title error not shown:\n%s", got)
@@ -655,9 +671,10 @@ func TestCommitShouldReportCommitFailure(t *testing.T) {
 	repo.actionErr = errors.New("hook failed")
 
 	h.Key('c')
+	waitText(t, h, "Summary")
 	h.Type("msg")
 	h.Key(ranch.KeyEnter)
-	app.sync()
+	waitText(t, h, "hook failed")
 
 	notice := noticeOf(app)
 	if !notice.Error || !strings.Contains(notice.Text, "hook failed") {
@@ -672,6 +689,7 @@ func TestEscShouldCancelCommitPopup(t *testing.T) {
 	defer h.Close()
 
 	h.Key('c')
+	waitText(t, h, "Summary")
 	h.Type("draft")
 	h.Key(ranch.KeyEsc)
 	time.Sleep(120 * time.Millisecond)
@@ -1064,15 +1082,9 @@ func TestAmendShouldPrefillLastMessageAndAmend(t *testing.T) {
 	defer h.Close()
 
 	h.Key('A')
-	if !strings.Contains(h.Text(), "old subject") {
-		t.Fatalf("prompt not prefilled with last message:\n%s", h.Text())
-	}
+	waitText(t, h, "old subject")
 	h.Key(ranch.KeyEnter)
-	app.sync()
-
-	if !repo.hasCall("amend old subject") {
-		t.Fatalf("calls = %q, want amend old subject", repo.calls)
-	}
+	waitCall(t, h, repo, "amend old subject")
 }
 
 func TestMarkShouldStageAndUnstageMarkedFilesInOnePass(t *testing.T) {
@@ -1200,12 +1212,10 @@ func TestBranchMenuShouldDeleteSelectedBranchAfterConfirm(t *testing.T) {
 	h.Key('j')
 	h.Key('j')
 	h.Key('j')
+	h.Key('j')
 	h.Key(ranch.KeyEnter)
 	h.Key('y')
-
-	if !repo.hasCall("delete dev") {
-		t.Fatalf("calls = %q, want delete dev", repo.calls)
-	}
+	waitCall(t, h, repo, "delete dev")
 }
 
 func TestBranchMenuShouldMergeSelectedBranchAfterConfirm(t *testing.T) {
@@ -1219,12 +1229,10 @@ func TestBranchMenuShouldMergeSelectedBranchAfterConfirm(t *testing.T) {
 	h.Key('b')
 	h.Key('j')
 	h.Key('j')
+	h.Key('j')
 	h.Key(ranch.KeyEnter)
 	h.Key(ranch.KeyEnter)
-
-	if !repo.hasCall("merge dev") {
-		t.Fatalf("calls = %q, want merge dev", repo.calls)
-	}
+	waitCall(t, h, repo, "merge dev")
 }
 
 func TestStashMenuShouldPushStashWithMessage(t *testing.T) {
@@ -1332,12 +1340,11 @@ func TestReviewModeShouldAddCommentAndSaveFile(t *testing.T) {
 	h.Key('j')
 	h.Key('j')
 	h.Key('c')
+	waitText(t, h, "Comment ·")
 	h.Type("fix this")
 	h.Key(ranch.KeyTab)
+	waitUntil(t, h, func() bool { return len(app.review.Comments) == 1 }, "comment added")
 
-	if len(app.review.Comments) != 1 {
-		t.Fatalf("comments = %d, want 1", len(app.review.Comments))
-	}
 	c := app.review.Comments[0]
 	if c.Path != "a.go" || c.Side != 'R' || c.Line != 2 || c.End != 2 || c.Body != "fix this" {
 		t.Fatalf("comment = %+v, want a.go R line 2 body fix this", c)
@@ -1605,11 +1612,8 @@ func TestCommitsUndoShouldSoftResetToParent(t *testing.T) {
 		t.Fatalf("undo commit confirm missing:\n%s", h.Text())
 	}
 	h.Key('y')
-	app.sync()
+	waitCall(t, h, repo, "resetsoft par0001")
 
-	if !repo.hasCall("resetsoft par0001") {
-		t.Fatalf("calls = %q, want resetsoft par0001", repo.calls)
-	}
 	if repo.hasCall("resethard par0001") {
 		t.Fatalf("calls = %q, uncommit must not hard reset", repo.calls)
 	}
@@ -1813,12 +1817,11 @@ func TestReviewRangeShouldCommentAcrossContextAndAddedLines(t *testing.T) {
 	h.Key('j') // +one (line 2)
 	h.Key('j') // +two (line 3)
 	h.Key('c')
+	waitText(t, h, "Comment ·")
 	h.Type("block")
 	h.Key(ranch.KeyTab)
+	waitUntil(t, h, func() bool { return len(app.review.Comments) == 1 }, "comment added")
 
-	if len(app.review.Comments) != 1 {
-		t.Fatalf("comments = %d, want 1", len(app.review.Comments))
-	}
 	c := app.review.Comments[0]
 	if c.Path != "a.go" || c.Side != 'R' || c.Line != 1 || c.End != 3 {
 		t.Fatalf("comment anchor = %+v, want a.go R line 1-3", c)
@@ -1861,46 +1864,45 @@ func TestCommitMenuShouldRevertSelected(t *testing.T) {
 		t.Fatalf("revert confirm not shown:\n%s", h.Text())
 	}
 	h.Key('y')
-	app.sync()
-	if !repo.hasCall("revert c1") {
-		t.Fatalf("calls = %q, want revert c1", repo.calls)
-	}
+	waitCall(t, h, repo, "revert c1")
 }
 
 func TestCommitMenuShouldResetSoftMixedHard(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		down int
-		want string
+		name    string
+		down    int
+		want    string
+		confirm string
 	}{
-		{"soft", 1, "reset soft c1"},
-		{"mixed", 2, "reset mixed c1"},
-		{"hard", 3, "reset hard c1"},
+		{"soft", 1, "reset soft c1", "Reset soft"},
+		{"mixed", 2, "reset mixed c1", "Reset mixed"},
+		{"hard", 3, "reset hard c1", "Reset hard"},
 	} {
 		repo := newFakeRepo()
 		app := mustNewApp(t, repo)
 		h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
 		h.Key('3')
 		h.Key(ranch.KeyEnter)
+		waitText(t, h, "Commit · c1")
 		for i := 0; i < tc.down; i++ {
 			h.Key('j')
 		}
 		h.Key(ranch.KeyEnter)
+		waitText(t, h, tc.confirm)
 		h.Key('n')
-		app.sync()
+		waitGone(t, h, tc.confirm)
 		if repo.hasCall(tc.want) {
 			t.Fatalf("%s: cancel should not run %q", tc.name, tc.want)
 		}
 		h.Key(ranch.KeyEnter)
+		waitText(t, h, "Commit · c1")
 		for i := 0; i < tc.down; i++ {
 			h.Key('j')
 		}
 		h.Key(ranch.KeyEnter)
+		waitText(t, h, tc.confirm)
 		h.Key('y')
-		app.sync()
-		if !repo.hasCall(tc.want) {
-			t.Fatalf("%s: calls = %q, want %q", tc.name, repo.calls, tc.want)
-		}
+		waitCall(t, h, repo, tc.want)
 		h.Close()
 	}
 }
@@ -1914,19 +1916,11 @@ func TestRedoAfterReflogUndo(t *testing.T) {
 
 	h.Key('u')
 	h.Key('y')
-	app.sync()
-	if !repo.hasCall("resetsoft old0000") {
-		t.Fatalf("calls = %q, want resetsoft old0000", repo.calls)
-	}
+	waitCall(t, h, repo, "resetsoft old0000")
 	h.Key('Z')
-	if !strings.Contains(h.Text(), "Move HEAD to new1111") {
-		t.Fatalf("redo confirm missing:\n%s", h.Text())
-	}
+	waitText(t, h, "Move HEAD to new1111")
 	h.Key('y')
-	app.sync()
-	if !repo.hasCall("resetsoft new1111") {
-		t.Fatalf("calls = %q, want resetsoft new1111", repo.calls)
-	}
+	waitCall(t, h, repo, "resetsoft new1111")
 }
 
 func TestPushWithoutUpstreamShouldOfferUpstream(t *testing.T) {
@@ -1941,10 +1935,7 @@ func TestPushWithoutUpstreamShouldOfferUpstream(t *testing.T) {
 		t.Fatalf("upstream confirm missing:\n%s", h.Text())
 	}
 	h.Key('y')
-	app.sync()
-	if !repo.hasCall("pushupstream main") {
-		t.Fatalf("calls = %q, want pushupstream main", repo.calls)
-	}
+	waitCall(t, h, repo, "pushupstream main")
 }
 
 func TestStashMenuShouldApplyAndViewListedStash(t *testing.T) {
@@ -1956,23 +1947,19 @@ func TestStashMenuShouldApplyAndViewListedStash(t *testing.T) {
 	defer h.Close()
 
 	h.Key('s')
+	waitText(t, h, "Stash")
 	h.Key('j')
 	h.Key('j')
 	h.Key(ranch.KeyEnter)
-	app.sync()
-	if !repo.hasCall("stashapply stash@{0}") {
-		t.Fatalf("calls = %q, want stashapply stash@{0}", repo.calls)
-	}
+	waitCall(t, h, repo, "stashapply stash@{0}")
 
 	h.Key('s')
+	waitText(t, h, "Stash")
 	h.Key('j')
 	h.Key('j')
 	h.Key('j')
 	h.Key(ranch.KeyEnter)
-	app.sync()
-	if !repo.hasCall("stashshow stash@{0}") {
-		t.Fatalf("calls = %q, want stashshow stash@{0}", repo.calls)
-	}
+	waitCall(t, h, repo, "stashshow stash@{0}")
 }
 
 func TestLineModeDiscardUnstagedShouldReverseApplyWorktree(t *testing.T) {
@@ -1993,10 +1980,7 @@ func TestLineModeDiscardUnstagedShouldReverseApplyWorktree(t *testing.T) {
 		t.Fatalf("discard confirm missing:\n%s", h.Text())
 	}
 	h.Key('y')
-	app.sync()
-	if !repo.hasCall("applyworktree true") {
-		t.Fatalf("calls = %q, want applyworktree true", repo.calls)
-	}
+	waitCall(t, h, repo, "applyworktree true")
 	if repo.hasCall("apply-cached") {
 		t.Fatalf("calls = %q, unstaged discard must not touch the index", repo.calls)
 	}
@@ -2020,8 +2004,8 @@ func TestLineModeDiscardStagedShouldReverseIndexAndWorktree(t *testing.T) {
 	h.Key('x')
 	h.Key('d')
 	h.Key('y')
-	app.sync()
-	if !repo.hasCall("apply-cached") || !repo.hasCall("applyworktree true") {
+	waitCall(t, h, repo, "applyworktree true")
+	if !repo.hasCall("apply-cached") {
 		t.Fatalf("calls = %q, want cached and worktree reverse applies", repo.calls)
 	}
 	if len(repo.patches) != 2 {
@@ -2042,17 +2026,15 @@ func TestReviewReplyShouldSetParentAndWriteHead(t *testing.T) {
 	h.Key('j')
 	h.Key('j')
 	h.Key('c')
+	waitText(t, h, "Comment ·")
 	h.Type("root")
 	h.Key(ranch.KeyTab)
-	if len(app.review.Comments) != 1 {
-		t.Fatalf("comments = %d, want 1", len(app.review.Comments))
-	}
+	waitUntil(t, h, func() bool { return len(app.review.Comments) == 1 }, "root comment added")
 	h.Key('R')
+	waitText(t, h, "Reply ·")
 	h.Type("kid")
 	h.Key(ranch.KeyTab)
-	if len(app.review.Comments) != 2 {
-		t.Fatalf("comments = %d, want 2", len(app.review.Comments))
-	}
+	waitUntil(t, h, func() bool { return len(app.review.Comments) == 2 }, "reply added")
 	reply := app.review.Comments[1]
 	if reply.Parent != 1 || reply.Line != 2 || reply.Side != 'R' || reply.Body != "kid" {
 		t.Fatalf("reply = %+v, want parent 1 line 2 side R body kid", reply)
@@ -2161,14 +2143,9 @@ func TestBranchDeleteShouldConfirmWithPopup(t *testing.T) {
 	h.Key('2')
 	h.Key('j')
 	h.Key('d')
-	if !strings.Contains(h.Text(), "Delete branch dev?") {
-		t.Fatalf("delete confirm popup missing:\n%s", h.Text())
-	}
+	waitText(t, h, "Delete branch dev?")
 	h.Key('y')
-	app.sync()
-	if !repo.hasCall("delete dev") {
-		t.Fatalf("calls = %q, want delete dev", repo.calls)
-	}
+	waitCall(t, h, repo, "delete dev")
 }
 
 func TestBranchDeleteShouldRefuseCurrentBranch(t *testing.T) {
@@ -2198,12 +2175,199 @@ func TestShiftDShouldDeleteBranch(t *testing.T) {
 	h.Key('2')
 	h.Key('j')
 	h.Key('D')
-	if !strings.Contains(h.Text(), "Delete branch dev?") {
-		t.Fatalf("shift+d confirm popup missing:\n%s", h.Text())
-	}
+	waitText(t, h, "Delete branch dev?")
 	h.Key('y')
-	app.sync()
-	if !repo.hasCall("delete dev") {
-		t.Fatalf("calls = %q, want delete dev", repo.calls)
+	waitCall(t, h, repo, "delete dev")
+}
+
+func TestCreateActionShouldCreateBranch(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	h.Key('a')
+	h.Type("feat")
+	h.Key(ranch.KeyEnter)
+	waitText(t, h, "switched to feat")
+
+	if !repo.hasCall("create feat") {
+		t.Fatalf("calls = %q, want create feat", repo.calls)
+	}
+}
+
+func waitText(t *testing.T, h *rentest.Handle, want string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(h.Text(), want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %q:\n%s", want, h.Text())
+		}
+		h.Tick(time.Millisecond)
+	}
+}
+
+func waitGone(t *testing.T, h *rentest.Handle, want string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for strings.Contains(h.Text(), want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %q to close:\n%s", want, h.Text())
+		}
+		h.Tick(time.Millisecond)
+	}
+}
+
+func waitUntil(t *testing.T, h *rentest.Handle, cond func() bool, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out: %s", msg)
+		}
+		h.Tick(time.Millisecond)
+	}
+}
+
+func waitCall(t *testing.T, h *rentest.Handle, repo *fakeRepo, call string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !repo.hasCall(call) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for call %q; calls = %q", call, repo.calls)
+		}
+		h.Tick(time.Millisecond)
+	}
+}
+
+func TestCreateWorktreeShouldConfirmAndAdd(t *testing.T) {
+	repo := newFakeRepo()
+	repo.root = "/repo"
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	h.Key('a')
+	h.Type("feat")
+	h.Key(ranch.KeyTab)
+	h.Key(ranch.KeyEnter)
+	h.Key(ranch.KeyTab)
+	h.Key(ranch.KeyEnter)
+	waitText(t, h, "Create worktree at .worktree/feat on new branch")
+	h.Key('y')
+	waitText(t, h, "worktree .worktree/feat on feat")
+
+	if !repo.hasCall("worktreeadd /repo/.worktree/feat feat true") {
+		t.Fatalf("calls = %q, want worktreeadd on new branch", repo.calls)
+	}
+}
+
+func TestCreateWorktreeShouldReuseExistingBranch(t *testing.T) {
+	repo := newFakeRepo()
+	repo.root = "/repo"
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	h.Key('a')
+	h.Type("dev")
+	h.Key(ranch.KeyTab)
+	h.Key(ranch.KeyEnter)
+	h.Key(ranch.KeyTab)
+	h.Key(ranch.KeyEnter)
+	waitText(t, h, "Create worktree at .worktree/dev on existing")
+	h.Key('y')
+	waitText(t, h, "worktree .worktree/dev on dev")
+
+	if !repo.hasCall("worktreeadd /repo/.worktree/dev dev false") {
+		t.Fatalf("calls = %q, want worktreeadd on existing branch", repo.calls)
+	}
+}
+
+func TestBranchViewShouldOpenAndCheckout(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+
+	press(t, app, '2')
+	press(t, app, ranch.KeyEnter)
+	if !app.branchView.Get() {
+		t.Fatal("enter on branches should open the branch view")
+	}
+	press(t, app, 'j')
+	press(t, app, ranch.KeyEnter)
+	if !repo.hasCall("checkout dev") {
+		t.Fatalf("calls = %q, want checkout dev", repo.calls)
+	}
+	press(t, app, ranch.KeyEsc)
+	if app.branchView.Get() {
+		t.Fatal("escape should close the branch view")
+	}
+}
+
+func TestRefreshShouldTagBranchCheckedOutInWorktree(t *testing.T) {
+	repo := newFakeRepo()
+	repo.root = "/repo"
+	repo.worktrees = []git.Worktree{
+		{Path: "/repo", Branch: "main"},
+		{Path: "/repo/.worktree/dev", Branch: "dev"},
+	}
+	app := mustNewApp(t, repo)
+
+	found := false
+	for _, b := range app.branches.Items() {
+		if b.Name == "main" && b.Worktree != "" {
+			t.Fatalf("main worktree = %q, want empty for current branch", b.Worktree)
+		}
+		if b.Name == "dev" {
+			found = true
+			if b.Worktree != ".worktree/dev" {
+				t.Fatalf("dev worktree = %q, want .worktree/dev", b.Worktree)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("dev branch missing")
+	}
+}
+
+func TestBranchMenuShouldPruneWorktrees(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	h.Key('b')
+	h.Key('j')
+	h.Key('j')
+	h.Key('j')
+	h.Key(ranch.KeyEnter)
+	h.Key('y')
+	waitText(t, h, "pruned worktrees")
+
+	if !repo.hasCall("worktreeprune") {
+		t.Fatalf("calls = %q, want worktreeprune", repo.calls)
+	}
+}
+
+func TestBranchMenuShouldRemoveWorktree(t *testing.T) {
+	repo := newFakeRepo()
+	repo.root = "/repo"
+	repo.worktrees = []git.Worktree{{Path: "/repo/.worktree/dev", Branch: "dev"}}
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	h.Key('2')
+	h.Key('j')
+	h.Key('b')
+	for range 5 {
+		h.Key('j')
+	}
+	h.Key(ranch.KeyEnter)
+	h.Key('y')
+	waitText(t, h, "removed worktree .worktree/dev")
+
+	if !repo.hasCall("worktreeremove /repo/.worktree/dev false") {
+		t.Fatalf("calls = %q, want worktreeremove", repo.calls)
 	}
 }

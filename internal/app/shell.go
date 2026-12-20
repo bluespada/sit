@@ -47,7 +47,12 @@ func (a *App) Render() ranch.Element {
 	}
 	expanded := a.layout.Expanded.Use()
 	var body ranch.Element
-	if expanded {
+	if a.branchView.Use() {
+		body = ranch.Box{
+			Style:    ranch.BoxStyle{Flex: ranch.StyleFlexRow, Width: width, Height: bodyH},
+			Children: []ranch.Element{ranch.Mount(a.branchVw)},
+		}
+	} else if expanded {
 		body = ranch.Box{
 			Style:    ranch.BoxStyle{Flex: ranch.StyleFlexRow, Width: width, Height: bodyH},
 			Children: []ranch.Element{a.expandedPanel(width, bodyH)},
@@ -210,6 +215,9 @@ func (a *App) sync() {
 
 func (a *App) toggleHelp() {
 	context := strings.ToLower(a.layout.Focus.Get().Title())
+	if a.branchView.Get() {
+		context = "branches"
+	}
 	if a.lineMode.Load() {
 		context = "line"
 	}
@@ -320,12 +328,14 @@ func (a *App) discardChoices(c git.Change) []menuChoice {
 		return []menuChoice{{
 			label: "Delete untracked file",
 			run: func() {
-				if err := a.repo.DiscardUntracked(path); err != nil {
-					a.footer.SetNotice("discard: "+err.Error(), true)
-					return
-				}
-				a.refreshCore()
-				a.footer.SetNotice("deleted "+path, false)
+				a.run(func() {
+					if err := a.repo.DiscardUntracked(path); err != nil {
+						a.footer.SetNotice("discard: "+err.Error(), true)
+						return
+					}
+					a.refreshCore()
+					a.footer.SetNotice("deleted "+path, false)
+				})
 			},
 		}}
 	}
@@ -334,23 +344,27 @@ func (a *App) discardChoices(c git.Change) []menuChoice {
 			{
 				label: "Unstage (keep changes)",
 				run: func() {
-					if err := a.repo.Unstage(path); err != nil {
-						a.footer.SetNotice("unstage: "+err.Error(), true)
-						return
-					}
-					a.refreshCore()
-					a.footer.SetNotice("unstaged "+path, false)
+					a.run(func() {
+						if err := a.repo.Unstage(path); err != nil {
+							a.footer.SetNotice("unstage: "+err.Error(), true)
+							return
+						}
+						a.refreshCore()
+						a.footer.SetNotice("unstaged "+path, false)
+					})
 				},
 			},
 			{
 				label: "Discard staged changes",
 				run: func() {
-					if err := a.repo.DiscardAll(path); err != nil {
-						a.footer.SetNotice("discard: "+err.Error(), true)
-						return
-					}
-					a.refreshCore()
-					a.footer.SetNotice("discarded "+path, false)
+					a.run(func() {
+						if err := a.repo.DiscardAll(path); err != nil {
+							a.footer.SetNotice("discard: "+err.Error(), true)
+							return
+						}
+						a.refreshCore()
+						a.footer.SetNotice("discarded "+path, false)
+					})
 				},
 			},
 		}
@@ -358,12 +372,14 @@ func (a *App) discardChoices(c git.Change) []menuChoice {
 	return []menuChoice{{
 		label: "Discard unstaged changes",
 		run: func() {
-			if err := a.repo.DiscardWorktree(path); err != nil {
-				a.footer.SetNotice("discard: "+err.Error(), true)
-				return
-			}
-			a.refreshCore()
-			a.footer.SetNotice("discarded "+path, false)
+			a.run(func() {
+				if err := a.repo.DiscardWorktree(path); err != nil {
+					a.footer.SetNotice("discard: "+err.Error(), true)
+					return
+				}
+				a.refreshCore()
+				a.footer.SetNotice("discarded "+path, false)
+			})
 		},
 	}}
 }
@@ -377,7 +393,7 @@ func (a *App) openMenu(title string, options []string, onPick func(int)) {
 			if !ok || onPick == nil {
 				return
 			}
-			a.run(func() { onPick(index) })
+			onPick(index)
 		},
 	})
 }
