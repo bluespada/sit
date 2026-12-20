@@ -38,6 +38,7 @@ var defaultBindings = []keyBinding{
 	{"discard", []string{"d", "ctrl+s d"}},
 	{"mark", []string{"x"}},
 	{"branch_menu", []string{"b", "ctrl+s b"}},
+	{"delete_branch", []string{"shift+d"}},
 	{"fetch", []string{"f", "ctrl+s f"}},
 	{"push", []string{"p", "ctrl+s p"}},
 	{"pull", []string{"shift+p", "ctrl+s shift+p"}},
@@ -47,6 +48,7 @@ var defaultBindings = []keyBinding{
 	{"reset_review", []string{"shift+x"}},
 	{"amend", []string{"shift+a"}},
 	{"undo", []string{"u", "ctrl+s z"}},
+	{"redo", []string{"shift+z"}},
 	{"conflicts", []string{"m", "ctrl+s m"}},
 	{"filter", []string{"/"}},
 	{"sidebar_shrink", []string{"["}},
@@ -78,6 +80,7 @@ var actionLabels = map[string]string{
 	"discard":        "discard",
 	"mark":           "mark",
 	"branch_menu":    "branches",
+	"delete_branch":  "delete branch",
 	"fetch":          "fetch",
 	"push":           "push",
 	"pull":           "pull",
@@ -87,6 +90,7 @@ var actionLabels = map[string]string{
 	"reset_review":   "reset review (file/folder/all)",
 	"amend":          "amend",
 	"undo":           "undo commit",
+	"redo":           "redo",
 	"conflicts":      "conflicts",
 	"filter":         "filter",
 	"sidebar_shrink": "sidebar narrower",
@@ -418,7 +422,13 @@ func (a *App) runAction(action string) bool {
 	case "refresh":
 		a.refresh()
 	case "discard":
-		a.openDiscardMenu()
+		if a.layout.Focus.Get() == state.FocusBranches {
+			a.deleteSelectedBranch()
+		} else {
+			a.openDiscardMenu()
+		}
+	case "delete_branch":
+		a.deleteSelectedBranch()
 	case "mark":
 		a.toggleMark()
 	case "branch_menu":
@@ -443,6 +453,8 @@ func (a *App) runAction(action string) bool {
 		} else {
 			a.undo()
 		}
+	case "redo":
+		a.redo()
 	case "reset_review":
 		a.resetReviewScope()
 	case "conflicts":

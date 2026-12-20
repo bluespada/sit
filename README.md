@@ -28,8 +28,11 @@ A terminal UI for reviewing git changes and code, written in Go with
 - Files rows color only the status code, not the filename; the code gains an
   `R` prefix when the file has review comments (`RM`, `R?`, `RA`, `RD`) and is
   red with open blockers, yellow with open comments, green when settled. No
-  extra badge symbol is drawn. In the diff, a comment run gets one grouped
-  `● ` marker (`● n ` for several comments) instead of one per line.
+  extra badge symbol is drawn. In the diff, a comment thread draws as a boxed
+  review region around its anchored lines: `┌ ├ └ │` frame, header
+  `✗ #1 blocker · open`, body rows, and folded
+  `↳ ✓ #2 nit · resolved · body` replies. Resolved and wontfix comments fold to
+  one line; box borders take the blocker color while an open blocker exists.
 - Multi-select in the files panel: mark files with `x` or a range with
   `shift+↑/↓`, then stage, unstage, discard, or preview the set in one action.
 - Branch management (create, rename, merge, delete), fetch/pull/push, stash
@@ -95,7 +98,8 @@ Files panel:
 
 - `space`: stage or unstage the selected file, every marked file when any are
   marked, or every change under a folder (or `/`) when a folder is selected.
-- `enter`: collapse or expand the selected folder.
+- `enter`: collapse or expand the selected folder; on a file, enter review
+  mode for the selected diff (alias `R`).
 - `x`: mark or unmark the selected file.
 - `shift+↑` / `shift+↓`: mark a range from the cursor.
 - `d`: open the discard menu (delete untracked file, unstage, discard unstaged
@@ -116,6 +120,7 @@ Every panel:
 - `z`: expand the focused panel to the full body, or restore the layout.
 - `J`/`K` or PgUp/PgDn: scroll the diff preview.
 - `R`: enter review mode (see below).
+- `Z`: redo the last undone reset (`git reset --soft` back to the saved hash).
 - `?`: open keybind help for the focused panel or mode.
 - `q` or `ctrl+c`: quit.
 - `esc`: cancel the commit input, clear marks, or dismiss a notice (and close
@@ -124,12 +129,23 @@ Every panel:
 Branches panel:
 
 - `enter`: checkout the selected branch.
+- `d` / `shift+d`: delete the selected branch (`git branch -D`), behind a
+  confirmation popup; refuses the current branch.
 - `b`: branch menu: create, rename, merge, delete.
+
+Commits panel:
+
+- `enter`: commit actions menu for the selected commit: revert it
+  (`git revert --no-edit`), or reset soft / mixed / hard to it, each behind a
+  confirmation (hard warns that staged and working tree changes are lost).
+- `u`: uncommit the selected commit softly to its parent.
 
 Repository:
 
-- `f` / `p` / `P`: fetch / push / pull.
-- `s`: stash menu: push with a message, pop, or drop any listed stash.
+- `f` / `p` / `P`: fetch / push / pull. `p` with no upstream asks before
+  running `git push -u origin <branch>`.
+- `s`: stash menu: push with a message, pop, apply, drop, or view any listed
+  stash's diff (view opens in the scrollable text modal).
 - `m`: resolve merge conflicts, ours or theirs per block.
 - `u` on the Commits panel: uncommit the selected commit with `git reset
   --soft` to its parent; the index and working tree are kept, so the commit's
@@ -143,15 +159,22 @@ Line staging mode (`v`):
 - `j`/`k` or arrows: move the line cursor.
 - `v`: start or end a range selection.
 - `x`: pick or unpick the cursor line.
-- `space`: apply the picked lines, or the whole hunk when nothing is picked.
+- `space`: stage the picked lines, or the whole hunk when nothing is picked.
   Staged diffs unstage with a reverse apply.
+- `d`: discard the picked lines or whole hunk after a confirmation; unstaged
+  diffs reverse-apply to the worktree, staged diffs reverse-apply to the index
+  and worktree. Untracked files are refused here.
 - `esc`: leave line mode.
 
 Review mode (`R`):
 
 - `j`/`k`, `v`: move the line cursor and select a block (ranges cover added,
   removed, and context lines; `v` again clears the selection).
-- `c`: add a comment on the cursor line or selected block.
+- `c`: add a comment on the cursor line or selected block in a bordered
+  multi-line popup (`enter` newline, `tab` or `ctrl+enter` saves, `esc`
+  cancels).
+- `R`: reply to the comment under the cursor; the reply is stored with
+  `parent` set to that comment.
 - `t`: cycle severity (`blocker`, `major`, `minor`, `nit`).
 - `r`: cycle status (`open`, `resolved`, `wontfix`).
 - `n` / `p`: jump to the next or previous comment.
@@ -165,6 +188,10 @@ Review mode (`R`):
   file clears its comments, a folder clears every comment under it, and `/`
   clears all comments and the verdict.
 - `esc`: leave review mode.
+
+The first local comment records the current short HEAD in `head`; the summary
+(`i`) warns when the review was written against a different HEAD so anchors may
+have drifted.
 
 While any `blocker` comment is open, staging that file and committing are
 refused until it is resolved or marked `wontfix`.

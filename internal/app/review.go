@@ -133,6 +133,29 @@ func (a *App) refreshMarks() {
 	}
 	a.preview.SetMarks(marks)
 	a.refreshReviewBadges()
+	a.refreshPreviewComments()
+}
+
+func (a *App) refreshPreviewComments() {
+	if a.review == nil || len(a.review.Comments) == 0 {
+		a.preview.SetComments(nil)
+		return
+	}
+	comments := make([]components.PreviewComment, 0, len(a.review.Comments))
+	for _, c := range a.review.Comments {
+		comments = append(comments, components.PreviewComment{
+			ID:       c.ID,
+			Parent:   c.Parent,
+			Path:     c.Path,
+			Side:     c.Side,
+			Line:     c.Line,
+			End:      c.End,
+			Severity: string(c.Severity),
+			Status:   string(c.Status),
+			Body:     c.Body,
+		})
+	}
+	a.preview.SetComments(comments)
 }
 
 func (a *App) resetReviewScope() {
@@ -261,6 +284,9 @@ func (a *App) reviewKey(key ranch.Key) bool {
 		case 'x', 'X':
 			a.resetReviewScope()
 			return true
+		case 'r', 'R':
+			a.replyToComment()
+			return true
 		}
 		return false
 	}
@@ -348,10 +374,8 @@ func (a *App) addComment() {
 	start, end := a.anchorRange(lines, cur)
 	path := target.Path
 	side := target.Side()
-	a.prompt("Comment · "+path, "", func(body string) {
-		if body == "" {
-			return
-		}
+	a.editComment(fmt.Sprintf("Comment · %s:%d", path, start), func(body string) {
+		a.ensureReviewHead()
 		c := a.review.Add(review.Comment{
 			Path:     path,
 			Side:     side,
@@ -366,6 +390,54 @@ func (a *App) addComment() {
 		a.preview.ClearSelection()
 		a.footer.SetNotice(fmt.Sprintf("comment #%d added", c.ID), false)
 	})
+}
+
+func (a *App) editComment(title string, onBody func(string)) {
+	editor := components.NewCommentEditor(title)
+	ranch.ShowModal(ranch.Modal{
+		Content: editor,
+		OnClose: func(result any) {
+			body, ok := result.(string)
+			if !ok {
+				return
+			}
+			onBody(body)
+		},
+	})
+}
+
+func (a *App) replyToComment() {
+	target := a.commentAtCursor()
+	if target == nil {
+		a.footer.SetNotice("no comment on this line", true)
+		return
+	}
+	parent := *target
+	a.editComment(fmt.Sprintf("Reply · #%d %s:%d", parent.ID, parent.Path, parent.Line), func(body string) {
+		a.ensureReviewHead()
+		c := a.review.Add(review.Comment{
+			Parent:   parent.ID,
+			Path:     parent.Path,
+			Side:     parent.Side,
+			Line:     parent.Line,
+			End:      parent.End,
+			Severity: parent.Severity,
+			Status:   review.Open,
+			Body:     body,
+		})
+		a.saveReview()
+		a.refreshMarks()
+		a.footer.SetNotice(fmt.Sprintf("reply #%d -> #%d", c.ID, parent.ID), false)
+	})
+}
+
+func (a *App) ensureReviewHead() {
+	if a.review == nil || a.review.Head != "" {
+		return
+	}
+	if head := a.header.Info().Head; head != "" {
+		a.review.Head = head
+	}
 }
 
 func (a *App) anchorRange(lines []components.DiffLine, cur int) (int, int) {
@@ -418,6 +490,7 @@ func (a *App) cycleCommentSeverity() {
 	}
 	c.Severity = review.NextSeverity(c.Severity)
 	a.saveReview()
+	a.refreshMarks()
 	a.footer.SetNotice(fmt.Sprintf("#%d severity %s", c.ID, c.Severity), false)
 }
 
@@ -429,6 +502,7 @@ func (a *App) cycleCommentStatus() {
 	}
 	c.Status = review.NextStatus(c.Status)
 	a.saveReview()
+	a.refreshMarks()
 	a.footer.SetNotice(fmt.Sprintf("#%d status %s", c.ID, c.Status), false)
 }
 
@@ -489,6 +563,9 @@ func (a *App) showSummary() {
 		s.BySeverity[review.Blocker], s.BySeverity[review.Major], s.BySeverity[review.Minor], s.BySeverity[review.Nit])
 	fmt.Fprintf(&b, "open %d · resolved %d · wontfix %d\n",
 		s.ByStatus[review.Open], s.ByStatus[review.Resolved], s.ByStatus[review.Wontfix])
+	if a.review.Head != "" && a.header.Info().Head != "" && a.review.Head != a.header.Info().Head {
+		fmt.Fprintf(&b, "review written at %s; HEAD is %s — anchors may have drifted\n", a.review.Head, a.header.Info().Head)
+	}
 	for _, c := range a.review.Comments {
 		b.WriteString("\n")
 		b.WriteString(review.Bracket(c))

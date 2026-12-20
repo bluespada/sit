@@ -346,6 +346,35 @@ func (r *Runner) StashDrop(ref string) error {
 	return err
 }
 
+func (r *Runner) StashApply(ref string) error {
+	_, err := r.run("stash", "apply", ref)
+	return err
+}
+
+func (r *Runner) StashShow(ref string) (string, error) {
+	return r.run("stash", "show", "-p", ref)
+}
+
+func (r *Runner) PushUpstream(branch string) error {
+	_, err := r.run("push", "-u", "origin", branch)
+	return err
+}
+
+func (r *Runner) Revert(hash string) error {
+	_, err := r.run("revert", "--no-edit", hash)
+	return err
+}
+
+func (r *Runner) Reset(hash, mode string) error {
+	switch mode {
+	case "soft", "mixed", "hard":
+	default:
+		return fmt.Errorf("invalid reset mode %q", mode)
+	}
+	_, err := r.run("reset", "--"+mode, hash)
+	return err
+}
+
 func (r *Runner) LastCommitMessage() (string, error) {
 	out, err := r.run("log", "-1", "--format=%B")
 	if err != nil {
@@ -361,6 +390,20 @@ func (r *Runner) AmendCommit(message string) error {
 
 func (r *Runner) ApplyCached(patch string, reverse bool) error {
 	args := []string{"apply", "--cached", "--whitespace=nowarn"}
+	if reverse {
+		args = append(args, "--reverse")
+	}
+	args = append(args, "-")
+	if r.runInput != nil {
+		_, err := r.runInput(patch, args...)
+		return err
+	}
+	_, err := runGitInput(r.root, patch, args...)
+	return err
+}
+
+func (r *Runner) ApplyWorktree(patch string, reverse bool) error {
+	args := []string{"apply", "--whitespace=nowarn"}
 	if reverse {
 		args = append(args, "--reverse")
 	}
@@ -396,8 +439,7 @@ func (r *Runner) Reflog(limit int) ([]ReflogEntry, error) {
 }
 
 func (r *Runner) ResetSoft(hash string) error {
-	_, err := r.run("reset", "--soft", hash)
-	return err
+	return r.Reset(hash, "soft")
 }
 
 func (r *Runner) CommitParent(hash string) (string, error) {

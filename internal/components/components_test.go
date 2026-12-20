@@ -528,12 +528,12 @@ func TestPreviewShouldRewrapWhenLayoutWidthChanges(t *testing.T) {
 	lines := HighlightDiff("+aaaa bbbb cccc dddd eeee ffff\n", "a.go")
 	preview.Set("Diff · a.go", lines, true)
 
-	if got := len(preview.wrapped(lines)); got != 1 {
+	if got := len(preview.wrapped(lines, preview.previewWidth()-2, nil)); got != 1 {
 		t.Fatalf("wide wrapped rows = %d, want 1", got)
 	}
 
 	layout.Width.Set(30)
-	if got := len(preview.wrapped(lines)); got < 2 {
+	if got := len(preview.wrapped(lines, preview.previewWidth()-2, nil)); got < 2 {
 		t.Fatalf("narrow wrapped rows = %d, want wrapped at narrow width", got)
 	}
 }
@@ -608,6 +608,18 @@ func TestFooterNoticeShouldAutoHide(t *testing.T) {
 	time.Sleep(60 * time.Millisecond)
 	if footer.Notice().Text != "" {
 		t.Fatalf("replacement notice should also auto-hide, got %q", footer.Notice().Text)
+	}
+}
+
+func TestCommentEditorShouldRenderAndRequireBody(t *testing.T) {
+	editor := NewCommentEditor("Comment · a.go:1")
+	got := rendered(editor.Render())
+	if editor.Title != "Comment · a.go:1" || !strings.Contains(got, "enter newline") {
+		t.Fatalf("comment editor missing field or hint:\n%s", got)
+	}
+	editor.OnKey(ranch.Key{Code: ranch.KeyEnter, Mods: ranch.ModCtrl})
+	if got := editor.Error.Get(); got != "comment body is required" {
+		t.Fatalf("error = %q, want comment body is required", got)
 	}
 }
 
@@ -1008,7 +1020,7 @@ func TestPreviewRenderShouldUseFullWidthWhenCompact(t *testing.T) {
 	lines := HighlightDiff("+x\n", "a.go")
 	preview.Set("Diff · a.go", lines, true)
 
-	if got := preview.contentWidth(lines); got != 70-2-1-gutterCols(gutterDigits(lines)) {
+	if got := preview.contentWidth(lines); got != 70-2-gutterCols(gutterDigits(lines)) {
 		t.Fatalf("compact content width = %d, want full preview width", got)
 	}
 	if got := rendered(preview.Render()); !strings.Contains(got, "+x") {
@@ -1018,7 +1030,7 @@ func TestPreviewRenderShouldUseFullWidthWhenCompact(t *testing.T) {
 
 func TestDiffRowShouldRenderLineNumberGutter(t *testing.T) {
 	lines := HighlightDiff("@@ -1,2 +1,2 @@\n-old\n+new\n keep\n", "a.go")
-	rows := diffRows(lines, 40, -1, nil, nil)
+	rows := diffRows(lines, 40, -1, nil)
 
 	add := rows[2].(ranch.Spans)
 	if got := add.Lines[0][0].Text; got != "      1 " {
@@ -1031,6 +1043,81 @@ func TestDiffRowShouldRenderLineNumberGutter(t *testing.T) {
 	ctx := rows[3].(ranch.Spans)
 	if got := ctx.Lines[0][0].Text; got != "  2   2 " {
 		t.Fatalf("ctx gutter = %q, want %q", got, "  2   2 ")
+	}
+}
+
+func TestPreviewRenderShouldDrawBoxedReviewRegion(t *testing.T) {
+	layout := state.NewLayout()
+	layout.Width.Set(120)
+	layout.Height.Set(30)
+	preview := NewPreview(layout)
+	lines := HighlightDiff("diff --git a/a.go b/a.go\n@@ -1 +1 @@\n+new\n", "a.go")
+	preview.Set("Diff · a.go", lines, true)
+	preview.SetComments([]PreviewComment{
+		{ID: 1, Path: "a.go", Side: 'R', Line: 1, End: 1, Severity: "blocker", Status: "open", Body: "first line of body\nsecond line"},
+		{ID: 2, Parent: 1, Path: "a.go", Side: 'R', Line: 1, End: 1, Severity: "nit", Status: "resolved", Body: "reply body"},
+	})
+
+	got := rendered(preview.Render())
+	for _, want := range []string{
+		"┌", "├", "└", "│ ",
+		"✗ #1 blocker · open",
+		"first line of body",
+		"second line",
+		"↳ ✓ #2 nit · resolved · reply body",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("review region missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "●") {
+		t.Fatalf("review region should not draw bullet markers:\n%s", got)
+	}
+}
+
+func TestPreviewRenderShouldBoxRangeAnchor(t *testing.T) {
+	layout := state.NewLayout()
+	layout.Width.Set(120)
+	layout.Height.Set(30)
+	preview := NewPreview(layout)
+	lines := HighlightDiff("diff --git a/a.go b/a.go\n@@ -1,3 +1,3 @@\n+one\n+two\n+three\n", "a.go")
+	preview.Set("Diff · a.go", lines, true)
+	preview.SetComments([]PreviewComment{
+		{ID: 1, Path: "a.go", Side: 'R', Line: 1, End: 3, Severity: "major", Status: "open", Body: "range note"},
+	})
+
+	got := rendered(preview.Render())
+	for _, want := range []string{"┌", "├", "└", "▲ #1 major · open", "range note"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("boxed range missing %q:\n%s", want, got)
+		}
+	}
+	for _, line := range []string{"+one", "+two", "+three"} {
+		found := false
+		for _, row := range strings.Split(got, "\n") {
+			if strings.Contains(row, line) && strings.HasPrefix(strings.TrimLeft(row, " "), "│ ") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("boxed range missing boxed line %q:\n%s", line, got)
+		}
+	}
+}
+
+func TestPreviewShouldWrapBoxedLinesNarrower(t *testing.T) {
+	layout := state.NewLayout()
+	layout.Width.Set(60)
+	layout.Height.Set(30)
+	preview := NewPreview(layout)
+	lines := HighlightDiff("diff --git a/a.go b/a.go\n@@ -1 +1 @@\n+aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj\n", "a.go")
+	preview.Set("Diff · a.go", lines, true)
+	plain := len(preview.wrapped(lines, preview.previewWidth()-2, nil))
+
+	preview.SetComments([]PreviewComment{{ID: 1, Path: "a.go", Side: 'R', Line: 1, End: 1, Severity: "minor", Status: "open", Body: "note"}})
+	boxed := len(preview.wrapped(lines, preview.previewWidth()-2, preview.state.Comments.Get()))
+	if boxed <= plain {
+		t.Fatalf("boxed wrapped rows = %d, want more than %d", boxed, plain)
 	}
 }
 

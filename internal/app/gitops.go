@@ -27,6 +27,14 @@ func (a *App) fetch() {
 }
 
 func (a *App) push() {
+	info := a.header.Info()
+	if info.Upstream == "" && info.Branch != "" {
+		branch := info.Branch
+		a.confirm("Push upstream", fmt.Sprintf("Push %s to origin and set its upstream?", branch), func() {
+			a.gitOp("push", func() error { return a.repo.PushUpstream(branch) }, "pushed "+branch+" · upstream origin/"+branch)
+		})
+		return
+	}
 	a.gitOp("push", a.repo.Push, "pushed")
 }
 
@@ -53,6 +61,22 @@ func (a *App) branchNames() (selected, current string) {
 		selected = current
 	}
 	return selected, current
+}
+
+func (a *App) deleteSelectedBranch() {
+	branch, ok := a.branches.Selected()
+	if !ok {
+		a.footer.SetNotice("select a branch to delete", true)
+		return
+	}
+	if branch.Current {
+		a.footer.SetNotice("cannot delete the current branch "+branch.Name, true)
+		return
+	}
+	name := branch.Name
+	a.confirm("Delete branch", fmt.Sprintf("Delete branch %s? This uses git branch -D and cannot be undone.", name), func() {
+		a.gitOp("delete", func() error { return a.repo.DeleteBranch(name) }, "deleted "+name)
+	})
 }
 
 func (a *App) openBranchMenu() {
@@ -127,18 +151,39 @@ func (a *App) openStashMenu() {
 		}}
 		for _, st := range stashes {
 			ref := st.Ref
-			choices = append(choices, menuChoice{
-				label: "Pop " + stashLabel(st),
-				run: func() {
-					a.gitOp("stash pop", func() error { return a.repo.StashPop(ref) }, "popped "+ref)
+			choices = append(choices,
+				menuChoice{
+					label: "Pop " + stashLabel(st),
+					run: func() {
+						a.gitOp("stash pop", func() error { return a.repo.StashPop(ref) }, "popped "+ref)
+					},
 				},
-			})
-			choices = append(choices, menuChoice{
-				label: "Drop " + stashLabel(st),
-				run: func() {
-					a.gitOp("stash drop", func() error { return a.repo.StashDrop(ref) }, "dropped "+ref)
+				menuChoice{
+					label: "Apply " + stashLabel(st),
+					run: func() {
+						a.gitOp("stash apply", func() error { return a.repo.StashApply(ref) }, "applied "+ref)
+					},
 				},
-			})
+				menuChoice{
+					label: "View " + stashLabel(st),
+					run: func() {
+						a.run(func() {
+							text, err := a.repo.StashShow(ref)
+							if err != nil {
+								a.footer.SetNotice("stash show: "+err.Error(), true)
+								return
+							}
+							ranch.ShowModal(ranch.Modal{Content: components.NewTextView("Stash · "+ref, text)})
+						})
+					},
+				},
+				menuChoice{
+					label: "Drop " + stashLabel(st),
+					run: func() {
+						a.gitOp("stash drop", func() error { return a.repo.StashDrop(ref) }, "dropped "+ref)
+					},
+				},
+			)
 		}
 		a.openMenu("Stash", labelsOf(choices), func(i int) {
 			if i >= 0 && i < len(choices) {
@@ -170,8 +215,86 @@ func (a *App) undo() {
 		prev := entries[1]
 		last := entries[0]
 		a.confirm("Undo", fmt.Sprintf("Move HEAD to %s and keep changes staged; drop: %s", prev.Hash, last.Subject), func() {
-			a.gitOp("undo", func() error { return a.repo.ResetSoft(prev.Hash) }, "HEAD moved to "+prev.Hash+" · changes kept staged")
+			a.gitOp("undo", func() error {
+				if err := a.repo.ResetSoft(prev.Hash); err != nil {
+					return err
+				}
+				a.setRedo(last.Hash)
+				return nil
+			}, "HEAD moved to "+prev.Hash+" · changes kept staged")
 		})
+	})
+}
+
+func (a *App) setRedo(hash string) {
+	a.redoMu.Lock()
+	a.redoHash = hash
+	a.redoMu.Unlock()
+}
+
+func (a *App) takeRedo() string {
+	a.redoMu.Lock()
+	hash := a.redoHash
+	a.redoHash = ""
+	a.redoMu.Unlock()
+	return hash
+}
+
+func (a *App) redo() {
+	hash := a.takeRedo()
+	if hash == "" {
+		a.footer.SetNotice("nothing to redo", false)
+		return
+	}
+	a.confirm("Redo", fmt.Sprintf("Move HEAD to %s and keep changes staged?", hash), func() {
+		a.gitOp("redo", func() error { return a.repo.ResetSoft(hash) }, "HEAD moved to "+hash+" · changes kept staged")
+	})
+}
+
+func (a *App) openCommitMenu() {
+	commit, ok := a.commits.Selected()
+	if !ok {
+		return
+	}
+	hash := commit.Hash
+	choices := []menuChoice{
+		{
+			label: "Revert " + hash + " · " + commit.Subject,
+			run: func() {
+				a.confirm("Revert commit", fmt.Sprintf("Create a commit that reverts %s (%s)?", hash, commit.Subject), func() {
+					a.gitOp("revert", func() error { return a.repo.Revert(hash) }, "reverted "+hash)
+				})
+			},
+		},
+		{
+			label: "Reset soft to " + hash,
+			run: func() {
+				a.confirm("Reset soft", fmt.Sprintf("Move HEAD to %s and keep changes staged?", hash), func() {
+					a.gitOp("reset", func() error { return a.repo.Reset(hash, "soft") }, "reset soft to "+hash)
+				})
+			},
+		},
+		{
+			label: "Reset mixed to " + hash,
+			run: func() {
+				a.confirm("Reset mixed", fmt.Sprintf("Move HEAD to %s and unstage changes?", hash), func() {
+					a.gitOp("reset", func() error { return a.repo.Reset(hash, "mixed") }, "reset mixed to "+hash)
+				})
+			},
+		},
+		{
+			label: "Reset hard to " + hash,
+			run: func() {
+				a.confirm("Reset hard", fmt.Sprintf("Reset --hard to %s? Staged and working tree changes will be discarded.", hash), func() {
+					a.gitOp("reset", func() error { return a.repo.Reset(hash, "hard") }, "reset hard to "+hash)
+				})
+			},
+		},
+	}
+	a.openMenu("Commit · "+hash, labelsOf(choices), func(i int) {
+		if i >= 0 && i < len(choices) {
+			choices[i].run()
+		}
 	})
 }
 
@@ -192,8 +315,17 @@ func (a *App) undoCommit() {
 		if newer > 0 {
 			message += fmt.Sprintf(" (also drops %d newer commits into staged changes)", newer)
 		}
+		head, _ := a.repo.Head()
 		a.confirm("Undo commit", message, func() {
-			a.gitOp("undo-commit", func() error { return a.repo.ResetSoft(parent) }, "uncommitted "+commit.Hash+" · changes kept staged")
+			a.gitOp("undo-commit", func() error {
+				if err := a.repo.ResetSoft(parent); err != nil {
+					return err
+				}
+				if head != "" {
+					a.setRedo(head)
+				}
+				return nil
+			}, "uncommitted "+commit.Hash+" · changes kept staged")
 		})
 	})
 }

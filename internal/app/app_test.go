@@ -37,12 +37,15 @@ type fakeRepo struct {
 	gitDir       string
 	diffText     string
 	commitParent string
+	head         string
+	stashShow    string
 }
 
 func newFakeRepo() *fakeRepo {
 	return &fakeRepo{
 		status: git.Status{
-			Branch: "main",
+			Branch:   "main",
+			Upstream: "origin/main",
 			Changes: []git.Change{
 				{Path: "b.go", Code: 'M', Staged: false},
 				{Path: "a.go", Code: 'M', Staged: true},
@@ -72,7 +75,12 @@ func (f *fakeRepo) Status() (git.Status, error) {
 	return f.status, nil
 }
 
-func (f *fakeRepo) Head() (string, error) { return "abc1234", nil }
+func (f *fakeRepo) Head() (string, error) {
+	if f.head != "" {
+		return f.head, nil
+	}
+	return "abc1234", nil
+}
 
 func (f *fakeRepo) Branches() ([]git.Branch, error) { return f.branches, nil }
 
@@ -267,6 +275,33 @@ func (f *fakeRepo) StashPush(message string) error {
 
 func (f *fakeRepo) StashPop(ref string) error  { return f.recordAction("stashpop " + ref) }
 func (f *fakeRepo) StashDrop(ref string) error { return f.recordAction("stashdrop " + ref) }
+func (f *fakeRepo) StashApply(ref string) error {
+	return f.recordAction("stashapply " + ref)
+}
+func (f *fakeRepo) StashShow(ref string) (string, error) {
+	f.record("stashshow " + ref)
+	if f.actionErr != nil {
+		return "", f.actionErr
+	}
+	return f.stashShow, nil
+}
+func (f *fakeRepo) PushUpstream(branch string) error {
+	return f.recordAction("pushupstream " + branch)
+}
+func (f *fakeRepo) Revert(hash string) error { return f.recordAction("revert " + hash) }
+func (f *fakeRepo) Reset(hash, mode string) error {
+	return f.recordAction("reset " + mode + " " + hash)
+}
+func (f *fakeRepo) ApplyWorktree(patch string, reverse bool) error {
+	flag := "false"
+	if reverse {
+		flag = "true"
+	}
+	f.recordAction("applyworktree " + flag)
+	f.patches = append(f.patches, patch)
+	f.reverses = append(f.reverses, reverse)
+	return f.actionErr
+}
 
 func (f *fakeRepo) LastCommitMessage() (string, error) {
 	if f.actionErr != nil {
@@ -519,13 +554,17 @@ func TestEnterOnCurrentBranchShouldNotCheckout(t *testing.T) {
 	}
 }
 
-func TestEnterOnFileShouldNotStage(t *testing.T) {
+func TestEnterOnFileShouldEnterReviewMode(t *testing.T) {
 	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
 	app := mustNewApp(t, repo)
 	press(t, app, 'j')
 
 	press(t, app, ranch.KeyEnter)
 
+	if !app.reviewMode.Load() {
+		t.Fatal("enter on a file should enter review mode")
+	}
 	for _, call := range repo.calls {
 		if strings.HasPrefix(call, "stage ") {
 			t.Fatalf("calls = %q, enter on a file should not stage", repo.calls)
@@ -558,7 +597,7 @@ func TestCommitShouldOpenInputWhenChangesAreStaged(t *testing.T) {
 	}
 }
 
-func TestCommitShouldRecordTitleAndDescription(t *testing.T) {
+func TestCommitShouldRecordTitle(t *testing.T) {
 	repo := newFakeRepo()
 	app := mustNewApp(t, repo)
 	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
@@ -566,19 +605,26 @@ func TestCommitShouldRecordTitleAndDescription(t *testing.T) {
 
 	h.Key('c')
 	h.Type("feat: x")
-	h.Key(ranch.KeyTab)
-	h.Type("line one")
 	h.Key(ranch.KeyEnter)
-	h.Type("line two")
-	h.Key(ranch.KeyTab)
-	h.Key(ranch.KeyEnter)
+	app.sync()
+
+	if !repo.hasCall("commit feat: x") {
+		t.Fatalf("calls = %q, want commit feat: x", repo.calls)
+	}
+	if notice := noticeOf(app); notice.Error || !strings.Contains(notice.Text, "committed: feat: x") {
+		t.Fatalf("notice = %+v, want committed", notice)
+	}
+}
+
+func TestCommitDraftShouldAppendDescription(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+
+	app.commitDraft(components.CommitDraft{Title: "feat: x", Description: "line one\nline two"})
 	app.sync()
 
 	if !repo.hasCall("commit feat: x\n\nline one\nline two") {
 		t.Fatalf("calls = %q, want commit with description", repo.calls)
-	}
-	if notice := noticeOf(app); notice.Error || !strings.Contains(notice.Text, "committed: feat: x") {
-		t.Fatalf("notice = %+v, want committed", notice)
 	}
 }
 
@@ -1287,7 +1333,7 @@ func TestReviewModeShouldAddCommentAndSaveFile(t *testing.T) {
 	h.Key('j')
 	h.Key('c')
 	h.Type("fix this")
-	h.Key(ranch.KeyEnter)
+	h.Key(ranch.KeyTab)
 
 	if len(app.review.Comments) != 1 {
 		t.Fatalf("comments = %d, want 1", len(app.review.Comments))
@@ -1768,7 +1814,7 @@ func TestReviewRangeShouldCommentAcrossContextAndAddedLines(t *testing.T) {
 	h.Key('j') // +two (line 3)
 	h.Key('c')
 	h.Type("block")
-	h.Key(ranch.KeyEnter)
+	h.Key(ranch.KeyTab)
 
 	if len(app.review.Comments) != 1 {
 		t.Fatalf("comments = %d, want 1", len(app.review.Comments))
@@ -1796,6 +1842,227 @@ func TestReviewRangeShouldClearWhenVToggledAgain(t *testing.T) {
 	h.Key('v')
 	if len(app.preview.PickedLines()) != 0 {
 		t.Fatalf("picked = %v, want cleared after second v", app.preview.PickedLines())
+	}
+}
+
+func TestCommitMenuShouldRevertSelected(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	h.Key('3')
+	h.Key(ranch.KeyEnter)
+	if !strings.Contains(h.Text(), "Commit · c1") {
+		t.Fatalf("commit menu not shown:\n%s", h.Text())
+	}
+	h.Key(ranch.KeyEnter)
+	if !strings.Contains(h.Text(), "Revert commit") {
+		t.Fatalf("revert confirm not shown:\n%s", h.Text())
+	}
+	h.Key('y')
+	app.sync()
+	if !repo.hasCall("revert c1") {
+		t.Fatalf("calls = %q, want revert c1", repo.calls)
+	}
+}
+
+func TestCommitMenuShouldResetSoftMixedHard(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		down int
+		want string
+	}{
+		{"soft", 1, "reset soft c1"},
+		{"mixed", 2, "reset mixed c1"},
+		{"hard", 3, "reset hard c1"},
+	} {
+		repo := newFakeRepo()
+		app := mustNewApp(t, repo)
+		h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+		h.Key('3')
+		h.Key(ranch.KeyEnter)
+		for i := 0; i < tc.down; i++ {
+			h.Key('j')
+		}
+		h.Key(ranch.KeyEnter)
+		h.Key('n')
+		app.sync()
+		if repo.hasCall(tc.want) {
+			t.Fatalf("%s: cancel should not run %q", tc.name, tc.want)
+		}
+		h.Key(ranch.KeyEnter)
+		for i := 0; i < tc.down; i++ {
+			h.Key('j')
+		}
+		h.Key(ranch.KeyEnter)
+		h.Key('y')
+		app.sync()
+		if !repo.hasCall(tc.want) {
+			t.Fatalf("%s: calls = %q, want %q", tc.name, repo.calls, tc.want)
+		}
+		h.Close()
+	}
+}
+
+func TestRedoAfterReflogUndo(t *testing.T) {
+	repo := newFakeRepo()
+	repo.reflog = []git.ReflogEntry{{Hash: "new1111", Subject: "new"}, {Hash: "old0000", Subject: "old"}}
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	h.Key('u')
+	h.Key('y')
+	app.sync()
+	if !repo.hasCall("resetsoft old0000") {
+		t.Fatalf("calls = %q, want resetsoft old0000", repo.calls)
+	}
+	h.Key('Z')
+	if !strings.Contains(h.Text(), "Move HEAD to new1111") {
+		t.Fatalf("redo confirm missing:\n%s", h.Text())
+	}
+	h.Key('y')
+	app.sync()
+	if !repo.hasCall("resetsoft new1111") {
+		t.Fatalf("calls = %q, want resetsoft new1111", repo.calls)
+	}
+}
+
+func TestPushWithoutUpstreamShouldOfferUpstream(t *testing.T) {
+	repo := newFakeRepo()
+	repo.status.Upstream = ""
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	h.Key('p')
+	if !strings.Contains(h.Text(), "Push upstream") {
+		t.Fatalf("upstream confirm missing:\n%s", h.Text())
+	}
+	h.Key('y')
+	app.sync()
+	if !repo.hasCall("pushupstream main") {
+		t.Fatalf("calls = %q, want pushupstream main", repo.calls)
+	}
+}
+
+func TestStashMenuShouldApplyAndViewListedStash(t *testing.T) {
+	repo := newFakeRepo()
+	repo.stashes = []git.Stash{{Ref: "stash@{0}", Message: "WIP"}}
+	repo.stashShow = "diff --git a/a b/a"
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
+
+	h.Key('s')
+	h.Key('j')
+	h.Key('j')
+	h.Key(ranch.KeyEnter)
+	app.sync()
+	if !repo.hasCall("stashapply stash@{0}") {
+		t.Fatalf("calls = %q, want stashapply stash@{0}", repo.calls)
+	}
+
+	h.Key('s')
+	h.Key('j')
+	h.Key('j')
+	h.Key('j')
+	h.Key(ranch.KeyEnter)
+	app.sync()
+	if !repo.hasCall("stashshow stash@{0}") {
+		t.Fatalf("calls = %q, want stashshow stash@{0}", repo.calls)
+	}
+}
+
+func TestLineModeDiscardUnstagedShouldReverseApplyWorktree(t *testing.T) {
+	repo := newFakeRepo()
+	repo.status.Changes = []git.Change{{Path: "a.go", Code: 'M', Staged: false}}
+	repo.diffText = lineStageDiff
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	h.Key('v')
+	h.Key('j')
+	h.Key('j')
+	h.Key('j')
+	h.Key('x')
+	h.Key('d')
+	if !strings.Contains(h.Text(), "Discard lines") {
+		t.Fatalf("discard confirm missing:\n%s", h.Text())
+	}
+	h.Key('y')
+	app.sync()
+	if !repo.hasCall("applyworktree true") {
+		t.Fatalf("calls = %q, want applyworktree true", repo.calls)
+	}
+	if repo.hasCall("apply-cached") {
+		t.Fatalf("calls = %q, unstaged discard must not touch the index", repo.calls)
+	}
+	if len(repo.patches) != 1 || !strings.Contains(repo.patches[0], "+one") {
+		t.Fatalf("patches = %q, want +one reverse patch", repo.patches)
+	}
+}
+
+func TestLineModeDiscardStagedShouldReverseIndexAndWorktree(t *testing.T) {
+	repo := newFakeRepo()
+	repo.status.Changes = []git.Change{{Path: "a.go", Code: 'M', Staged: true}}
+	repo.diffText = lineStageDiff
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	h.Key('v')
+	h.Key('j')
+	h.Key('j')
+	h.Key('j')
+	h.Key('x')
+	h.Key('d')
+	h.Key('y')
+	app.sync()
+	if !repo.hasCall("apply-cached") || !repo.hasCall("applyworktree true") {
+		t.Fatalf("calls = %q, want cached and worktree reverse applies", repo.calls)
+	}
+	if len(repo.patches) != 2 {
+		t.Fatalf("patches = %d, want 2", len(repo.patches))
+	}
+}
+
+func TestReviewReplyShouldSetParentAndWriteHead(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	repo.gitDir = t.TempDir()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
+
+	h.Key('R')
+	h.Key('j')
+	h.Key('j')
+	h.Key('j')
+	h.Key('c')
+	h.Type("root")
+	h.Key(ranch.KeyTab)
+	if len(app.review.Comments) != 1 {
+		t.Fatalf("comments = %d, want 1", len(app.review.Comments))
+	}
+	h.Key('R')
+	h.Type("kid")
+	h.Key(ranch.KeyTab)
+	if len(app.review.Comments) != 2 {
+		t.Fatalf("comments = %d, want 2", len(app.review.Comments))
+	}
+	reply := app.review.Comments[1]
+	if reply.Parent != 1 || reply.Line != 2 || reply.Side != 'R' || reply.Body != "kid" {
+		t.Fatalf("reply = %+v, want parent 1 line 2 side R body kid", reply)
+	}
+	data, err := os.ReadFile(filepath.Join(repo.gitDir, "review.sit"))
+	if err != nil {
+		t.Fatalf("read review.sit: %v", err)
+	}
+	if !strings.Contains(string(data), "head\tabc1234") {
+		t.Fatalf("review.sit missing head:\n%s", data)
 	}
 }
 
@@ -1882,5 +2149,61 @@ func TestSpaceOnStagedFolderShouldUnstageAll(t *testing.T) {
 	}
 	if got := noticeOf(app).Text; got != "unstaged 2 files in internal/app" {
 		t.Fatalf("notice = %q, want unstaged 2 files in internal/app", got)
+	}
+}
+
+func TestBranchDeleteShouldConfirmWithPopup(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	h.Key('2')
+	h.Key('j')
+	h.Key('d')
+	if !strings.Contains(h.Text(), "Delete branch dev?") {
+		t.Fatalf("delete confirm popup missing:\n%s", h.Text())
+	}
+	h.Key('y')
+	app.sync()
+	if !repo.hasCall("delete dev") {
+		t.Fatalf("calls = %q, want delete dev", repo.calls)
+	}
+}
+
+func TestBranchDeleteShouldRefuseCurrentBranch(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	h.Key('2')
+	h.Key('d')
+	if !strings.Contains(h.Text(), "cannot delete the current branch main") {
+		t.Fatalf("current branch refusal missing:\n%s", h.Text())
+	}
+	for _, call := range repo.calls {
+		if strings.HasPrefix(call, "delete ") {
+			t.Fatalf("calls = %q, want no delete", repo.calls)
+		}
+	}
+}
+
+func TestShiftDShouldDeleteBranch(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	h.Key('2')
+	h.Key('j')
+	h.Key('D')
+	if !strings.Contains(h.Text(), "Delete branch dev?") {
+		t.Fatalf("shift+d confirm popup missing:\n%s", h.Text())
+	}
+	h.Key('y')
+	app.sync()
+	if !repo.hasCall("delete dev") {
+		t.Fatalf("calls = %q, want delete dev", repo.calls)
 	}
 }

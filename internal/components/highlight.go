@@ -93,16 +93,23 @@ func gutterDigits(lines []DiffLine) int {
 
 func gutterCols(digits int) int { return 2*digits + 2 }
 
-func diffRows(lines []DiffLine, width, cursor int, picked map[int]bool, marks map[int]int) []ranch.Element {
+func diffRows(lines []DiffLine, width, cursor int, picked map[int]bool) []ranch.Element {
 	digits := gutterDigits(lines)
 	rows := make([]ranch.Element, len(lines))
 	for i, line := range lines {
-		rows[i] = diffRow(line, width, digits, cursor, picked, marks)
+		rows[i] = diffRow(line, width, digits, cursor, picked)
 	}
 	return rows
 }
 
-func diffRow(line DiffLine, width, digits, cursor int, picked map[int]bool, marks map[int]int) ranch.Element {
+func diffRow(line DiffLine, width, digits, cursor int, picked map[int]bool) ranch.Element {
+	return ranch.Spans{
+		Lines: [][]ranch.Span{diffRowSpans(line, width, digits, cursor, picked)},
+		Style: ranch.TextStyle{Color: ranch.ColorHex(defaultFg)},
+	}
+}
+
+func diffRowSpans(line DiffLine, width, digits, cursor int, picked map[int]bool) []ranch.Span {
 	bg := line.Bg
 	if picked[line.Src] {
 		bg = ranch.ColorHex(pickedBg)
@@ -110,7 +117,7 @@ func diffRow(line DiffLine, width, digits, cursor int, picked map[int]bool, mark
 	if cursor >= 0 && line.Src == cursor {
 		bg = ranch.ColorHex(cursorBg)
 	}
-	spans := make([]ranch.Span, 0, len(line.Spans)+3)
+	spans := make([]ranch.Span, 0, len(line.Spans)+2)
 	used := 0
 	if digits > 0 {
 		var gutter string
@@ -129,14 +136,6 @@ func diffRow(line DiffLine, width, digits, cursor int, picked map[int]bool, mark
 		spans = append(spans, ranch.Span{Text: gutter, Style: ranch.TextStyle{Color: ranch.ColorHex(headerDim), Background: bg}})
 		used += ranch.StringWidth(gutter)
 	}
-	if count := marks[line.Src]; count > 0 && line.Wrap == 0 {
-		text := "● "
-		if count > 1 {
-			text = fmt.Sprintf("● %d ", count)
-		}
-		spans = append(spans, ranch.Span{Text: text, Style: ranch.TextStyle{Color: ranch.ColorHex(hashColor), Background: bg}})
-		used += ranch.StringWidth(text)
-	}
 	for _, span := range line.Spans {
 		spans = append(spans, ranch.Span{Text: span.Text, Style: spanTextStyle(span.Style, bg)})
 		used += ranch.StringWidth(span.Text)
@@ -147,10 +146,7 @@ func diffRow(line DiffLine, width, digits, cursor int, picked map[int]bool, mark
 			Style: ranch.TextStyle{Background: bg},
 		})
 	}
-	return ranch.Spans{
-		Lines: [][]ranch.Span{spans},
-		Style: ranch.TextStyle{Color: ranch.ColorHex(defaultFg)},
-	}
+	return spans
 }
 
 func spanTextStyle(span ranch.Style, bg ranch.Color) ranch.TextStyle {

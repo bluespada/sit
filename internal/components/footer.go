@@ -90,13 +90,14 @@ func (f *Footer) SetNotice(text string, isError bool) {
 		f.noticeStop = make(chan struct{})
 	}
 	stop := f.noticeStop
+	timeout := noticeTimeout
 	f.state.Notice.Set(Notice{Text: text, Error: isError})
 	f.noticeMu.Unlock()
 	if text == "" {
 		return
 	}
 	ranch.Go(func() {
-		timer := time.NewTimer(noticeTimeout)
+		timer := time.NewTimer(timeout)
 		defer timer.Stop()
 		select {
 		case <-timer.C:

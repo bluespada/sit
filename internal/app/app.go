@@ -52,9 +52,15 @@ type Repo interface {
 	StashPush(message string) error
 	StashPop(ref string) error
 	StashDrop(ref string) error
+	StashApply(ref string) error
+	StashShow(ref string) (string, error)
+	PushUpstream(branch string) error
+	Revert(hash string) error
+	Reset(hash, mode string) error
 	LastCommitMessage() (string, error)
 	AmendCommit(message string) error
 	ApplyCached(patch string, reverse bool) error
+	ApplyWorktree(patch string, reverse bool) error
 	Conflicts() ([]string, error)
 	Reflog(limit int) ([]git.ReflogEntry, error)
 	ResetSoft(hash string) error
@@ -94,6 +100,8 @@ type App struct {
 	keys         *keymap
 	pending      string
 	pendingAt    time.Time
+	redoMu       sync.Mutex
+	redoHash     string
 }
 
 func New(repo Repo, repoName string) (*App, error) {
@@ -701,9 +709,15 @@ func (a *App) enter() {
 	case state.FocusFiles:
 		if a.files.Activate() {
 			a.requestPreview(true)
+			return
+		}
+		if _, ok := a.files.Selected(); ok {
+			a.toggleReviewMode()
 		}
 	case state.FocusBranches:
 		a.checkout()
+	case state.FocusCommits:
+		a.openCommitMenu()
 	}
 }
 
@@ -857,6 +871,8 @@ func (a *App) lineKey(key ranch.Key) bool {
 		a.preview.TogglePick()
 	case ranch.KeySpace:
 		a.applyLineStage()
+	case 'd':
+		a.applyLineDiscard()
 	}
 	return true
 }
@@ -906,6 +922,61 @@ func (a *App) applyLineStage() {
 			return
 		}
 		a.footer.SetNotice("staged lines", false)
+	})
+}
+
+func (a *App) applyLineDiscard() {
+	if a.layout.Focus.Get() != state.FocusFiles {
+		a.footer.SetNotice("line discard needs a file diff", true)
+		return
+	}
+	if len(a.files.MarkedChanges()) > 0 {
+		a.footer.SetNotice("clear marks to discard lines", true)
+		return
+	}
+	selection, ok := a.files.Selection()
+	if !ok || selection.Dir {
+		a.footer.SetNotice("select a single file diff", true)
+		return
+	}
+	change := selection.Change
+	if change.Code == '?' {
+		a.footer.SetNotice("untracked file: discard from the files panel", true)
+		return
+	}
+	picks := a.preview.PickedLines()
+	if len(picks) == 0 {
+		picks = a.preview.HunkPicks()
+	}
+	if len(picks) == 0 {
+		a.footer.SetNotice("nothing to discard here", true)
+		return
+	}
+	patch, ok := components.BuildStagePatch(a.preview.Lines(), picks)
+	if !ok {
+		a.footer.SetNotice("nothing to discard here", true)
+		return
+	}
+	message := fmt.Sprintf("Discard %d lines from %s? This cannot be undone.", len(picks), change.Path)
+	a.confirm("Discard lines", message, func() {
+		a.preview.ClearSelection()
+		a.run(func() {
+			if change.Staged {
+				if err := a.repo.ApplyCached(patch, true); err != nil {
+					a.footer.SetNotice("discard: "+err.Error(), true)
+					return
+				}
+				if err := a.repo.ApplyWorktree(patch, true); err != nil {
+					a.footer.SetNotice("discard: "+err.Error(), true)
+					return
+				}
+			} else if err := a.repo.ApplyWorktree(patch, true); err != nil {
+				a.footer.SetNotice("discard: "+err.Error(), true)
+				return
+			}
+			a.refreshCore()
+			a.footer.SetNotice("discarded lines from "+change.Path, false)
+		})
 	})
 }
 
@@ -964,9 +1035,9 @@ func (a *App) refreshHints() {
 	actions := []string{"stage", "discard", "commit", "mark", "review_mode", "help"}
 	switch a.layout.Focus.Get() {
 	case state.FocusBranches:
-		actions = []string{"enter", "branch_menu", "fetch", "push", "help"}
+		actions = []string{"enter", "delete_branch", "branch_menu", "fetch", "help"}
 	case state.FocusCommits:
-		actions = []string{"undo", "filter", "review_mode", "help"}
+		actions = []string{"enter", "undo", "redo", "filter", "help"}
 	}
 	if a.lineMode.Load() {
 		a.footer.SetHints([]string{"j/k move", "v range", "x pick", "space apply", "esc exit"})

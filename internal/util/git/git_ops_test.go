@@ -86,6 +86,25 @@ func TestApplyCachedShouldSendPatchOnStdin(t *testing.T) {
 	}
 }
 
+func TestApplyWorktreeShouldSendReversePatchOnStdin(t *testing.T) {
+	var gotArgs []string
+	var gotInput string
+	runner := &Runner{root: "/repo", runInput: func(input string, args ...string) (string, error) {
+		gotInput = input
+		gotArgs = append([]string(nil), args...)
+		return "", nil
+	}}
+
+	if err := runner.ApplyWorktree("patch body", true); err != nil {
+		t.Fatalf("ApplyWorktree: %v", err)
+	}
+
+	want := "apply --whitespace=nowarn --reverse -"
+	if strings.Join(gotArgs, " ") != want || gotInput != "patch body" {
+		t.Fatalf("args=%q input=%q, want %q and patch body", gotArgs, gotInput, want)
+	}
+}
+
 func TestApplyCachedShouldPassReverseFlag(t *testing.T) {
 	var gotArgs []string
 	runner := &Runner{root: "/repo", runInput: func(input string, args ...string) (string, error) {
@@ -134,6 +153,12 @@ func TestOpsShouldPassExpectedArgs(t *testing.T) {
 		{"push", func(r *Runner) error { return r.Push() }, "push"},
 		{"reset", func(r *Runner) error { return r.ResetSoft("old0000") }, "reset --soft old0000"},
 		{"parent", func(r *Runner) error { _, err := r.CommitParent("abc"); return err }, "rev-parse --verify abc^"},
+		{"revert", func(r *Runner) error { return r.Revert("abc") }, "revert --no-edit abc"},
+		{"reset-mixed", func(r *Runner) error { return r.Reset("abc", "mixed") }, "reset --mixed abc"},
+		{"reset-hard", func(r *Runner) error { return r.Reset("abc", "hard") }, "reset --hard abc"},
+		{"stash-apply", func(r *Runner) error { return r.StashApply("stash@{0}") }, "stash apply stash@{0}"},
+		{"stash-show", func(r *Runner) error { _, err := r.StashShow("stash@{0}"); return err }, "stash show -p stash@{0}"},
+		{"push-upstream", func(r *Runner) error { return r.PushUpstream("main") }, "push -u origin main"},
 		{"amend", func(r *Runner) error { return r.AmendCommit("msg") }, "commit --amend -m msg"},
 		{"stashpop", func(r *Runner) error { return r.StashPop("stash@{0}") }, "stash pop stash@{0}"},
 		{"stashdrop", func(r *Runner) error { return r.StashDrop("stash@{0}") }, "stash drop stash@{0}"},

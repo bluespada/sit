@@ -260,7 +260,7 @@ func TestHighlightDiffShouldCarryMetadataThroughWrapping(t *testing.T) {
 }
 
 func TestDiffRowsShouldStyleSpansWithLineBackground(t *testing.T) {
-	rows := diffRows(HighlightDiff("+ab\n", "a.go"), 6, -1, nil, nil)
+	rows := diffRows(HighlightDiff("+ab\n", "a.go"), 6, -1, nil)
 
 	if len(rows) != 1 {
 		t.Fatalf("rows = %d, want 1", len(rows))
@@ -285,7 +285,7 @@ func TestDiffRowsShouldStyleSpansWithLineBackground(t *testing.T) {
 }
 
 func TestDiffRowsShouldKeepStylesWithoutBackground(t *testing.T) {
-	rows := diffRows(HighlightDiff("@@ -1 +1 @@\n", "a.go"), 40, -1, nil, nil)
+	rows := diffRows(HighlightDiff("@@ -1 +1 @@\n", "a.go"), 40, -1, nil)
 
 	spans, ok := rows[0].(ranch.Spans)
 	if !ok {
@@ -301,7 +301,7 @@ func TestDiffRowsShouldKeepStylesWithoutBackground(t *testing.T) {
 }
 
 func TestDiffRowsShouldNotPadPlainLines(t *testing.T) {
-	rows := diffRows(HighlightDiff("@@ -1 +1 @@\n", "a.go"), 40, -1, nil, nil)
+	rows := diffRows(HighlightDiff("@@ -1 +1 @@\n", "a.go"), 40, -1, nil)
 
 	spans := rows[0].(ranch.Spans)
 	if len(spans.Lines[0]) != 2 {

@@ -3,6 +3,8 @@ package components
 import (
 	"fmt"
 	"maps"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/bluespada/ranch"
@@ -19,17 +21,38 @@ type PreviewState struct {
 	Anchor    *ranch.Store[int]
 	Picked    *ranch.Store[map[int]bool]
 	Marks     *ranch.Store[map[int]int]
+	Comments  *ranch.Store[[]PreviewComment]
+}
+
+type PreviewComment struct {
+	ID       int
+	Parent   int
+	Path     string
+	Side     byte
+	Line     int
+	End      int
+	Severity string
+	Status   string
+	Body     string
+}
+
+type previewRowRef struct {
+	lineIdx int
+	spans   []ranch.Span
+	boxed   bool
+	border  ranch.Color
 }
 
 type Preview struct {
 	state  PreviewState
 	layout *state.Layout
 
-	mu           sync.Mutex
-	cacheVersion uint64
-	cacheWidth   int
-	cache        []DiffLine
-	rangeAll     bool
+	mu            sync.Mutex
+	cacheVersion  uint64
+	cacheComments uint64
+	cacheWidth    int
+	cache         []DiffLine
+	rangeAll      bool
 }
 
 func (p *Preview) SetRangeAll(enabled bool) { p.rangeAll = enabled }
@@ -47,6 +70,7 @@ func NewPreview(layout *state.Layout) *Preview {
 			Anchor:    ranch.NewStore(-1),
 			Picked:    ranch.NewStore(map[int]bool{}),
 			Marks:     ranch.NewStore(map[int]int{}),
+			Comments:  ranch.NewStore[[]PreviewComment](nil),
 		},
 	}
 }
@@ -153,6 +177,13 @@ func (p *Preview) SetMarks(marks map[int]int) {
 
 func (p *Preview) MarksList() map[int]int { return p.state.Marks.Get() }
 
+func (p *Preview) SetComments(comments []PreviewComment) {
+	if slices.Equal(comments, p.state.Comments.Get()) {
+		return
+	}
+	p.state.Comments.Set(comments)
+}
+
 func (p *Preview) TogglePick() {
 	lines := p.state.Lines.Get()
 	cur := p.state.Cursor.Get()
@@ -227,11 +258,463 @@ func (p *Preview) HunkPicks() map[int]bool {
 	return next
 }
 
+func previewLineNumber(line DiffLine) int {
+	if line.Side() == 'L' {
+		return line.Old
+	}
+	return line.New
+}
+
+func previewAnchorEnd(c PreviewComment) int {
+	if c.End > c.Line {
+		return c.End
+	}
+	return c.Line
+}
+
+func previewAnchorRange(c PreviewComment) (int, int) {
+	lo, hi := c.Line, previewAnchorEnd(c)
+	if hi < lo {
+		lo, hi = hi, lo
+	}
+	return lo, hi
+}
+
+func wrapCommentBody(body string, width int) []string {
+	width = max(width, 1)
+	var out []string
+	for _, paragraph := range strings.Split(body, "\n") {
+		if strings.TrimSpace(paragraph) == "" {
+			out = append(out, "")
+			continue
+		}
+		line := ""
+		for _, word := range strings.Fields(paragraph) {
+			runes := []rune(word)
+			for len(runes) > 0 && ranch.StringWidth(string(runes)) > width {
+				cut := 0
+				cols := 0
+				for cut < len(runes) && cols+ranch.RuneWidth(runes[cut]) <= width {
+					cols += ranch.RuneWidth(runes[cut])
+					cut++
+				}
+				if cut == 0 {
+					cut = 1
+				}
+				if line != "" {
+					out = append(out, line)
+					line = ""
+				}
+				out = append(out, string(runes[:cut]))
+				runes = runes[cut:]
+			}
+			if len(runes) == 0 {
+				continue
+			}
+			word = string(runes)
+			if line == "" {
+				line = word
+				continue
+			}
+			if ranch.StringWidth(line)+1+ranch.StringWidth(word) <= width {
+				line += " " + word
+				continue
+			}
+			out = append(out, line)
+			line = word
+		}
+		if line != "" {
+			out = append(out, line)
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, "")
+	}
+	return out
+}
+
+var (
+	commentMajorColor  = "#F9E2AF"
+	commentMinorColor  = "#89DCEB"
+	commentNitColor    = "#A6ADC8"
+	commentOkColor     = "#A6E3A1"
+	commentReplyColor  = "#CBA6F7"
+	commentBorderColor = "#45475A"
+)
+
+func commentGlyph(c PreviewComment) (string, ranch.Color) {
+	switch strings.ToLower(c.Status) {
+	case "resolved":
+		return "✓", ranch.ColorHex(commentOkColor)
+	case "wontfix":
+		return "⊘", ranch.ColorHex(headerDim)
+	}
+	switch strings.ToLower(c.Severity) {
+	case "blocker":
+		return "✗", ranch.ColorHex(removedColor)
+	case "major":
+		return "▲", ranch.ColorHex(commentMajorColor)
+	case "minor":
+		return "◆", ranch.ColorHex(commentMinorColor)
+	default:
+		return "·", ranch.ColorHex(commentNitColor)
+	}
+}
+
+func commentSeverityColor(severity string) ranch.Color {
+	switch strings.ToLower(severity) {
+	case "blocker":
+		return ranch.ColorHex(removedColor)
+	case "major":
+		return ranch.ColorHex(commentMajorColor)
+	case "minor":
+		return ranch.ColorHex(commentMinorColor)
+	default:
+		return ranch.ColorHex(commentNitColor)
+	}
+}
+
+func commentStatusColor(c PreviewComment) ranch.Color {
+	switch strings.ToLower(c.Status) {
+	case "resolved":
+		return ranch.ColorHex(commentOkColor)
+	case "wontfix":
+		return ranch.ColorHex(headerDim)
+	default:
+		return commentSeverityColor(c.Severity)
+	}
+}
+
+func boxBorderColor(comments []PreviewComment) ranch.Color {
+	openBlocker := false
+	allSettled := len(comments) > 0
+	for _, c := range comments {
+		status := strings.ToLower(c.Status)
+		if status == "" {
+			status = "open"
+		}
+		if status != "open" {
+			continue
+		}
+		allSettled = false
+		if strings.EqualFold(c.Severity, "blocker") {
+			openBlocker = true
+		}
+	}
+	switch {
+	case openBlocker:
+		return ranch.ColorHex(removedColor)
+	case allSettled:
+		return ranch.ColorHex(headerDim)
+	default:
+		return ranch.ColorHex(commentBorderColor)
+	}
+}
+
+type previewBoxes struct {
+	byLine []bool
+	ofLine []int
+	groups [][]PreviewComment
+}
+
+func buildBoxes(lines []DiffLine, comments []PreviewComment) previewBoxes {
+	out := previewBoxes{byLine: make([]bool, len(lines)), ofLine: make([]int, len(lines))}
+	for i := range out.ofLine {
+		out.ofLine[i] = -1
+	}
+	if len(comments) == 0 || len(lines) == 0 {
+		return out
+	}
+	type anchor struct {
+		lo, hi  int
+		comment PreviewComment
+	}
+	anchors := make([]anchor, 0, len(comments))
+	for _, c := range comments {
+		lo, hi := previewAnchorRange(c)
+		start, end := -1, -1
+		for i, line := range lines {
+			if line.Kind != lineAdd && line.Kind != lineDel && line.Kind != lineCtx {
+				continue
+			}
+			if line.Path != c.Path || line.Side() != c.Side {
+				continue
+			}
+			n := previewLineNumber(line)
+			if n == lo && start < 0 {
+				start = i
+			}
+			if n == hi {
+				end = i
+			}
+		}
+		if end < 0 {
+			end = start
+		}
+		if start < 0 {
+			start = end
+		}
+		if start < 0 || end < 0 {
+			continue
+		}
+		if end < start {
+			start, end = end, start
+		}
+		anchors = append(anchors, anchor{lo: start, hi: end, comment: c})
+		for i := start; i <= end; i++ {
+			out.byLine[i] = true
+		}
+	}
+	box := -1
+	for i := range lines {
+		if !out.byLine[i] {
+			box = -1
+			continue
+		}
+		if box < 0 {
+			box = len(out.groups)
+			out.groups = append(out.groups, nil)
+		}
+		out.ofLine[i] = box
+	}
+	for _, a := range anchors {
+		b := out.ofLine[a.hi]
+		if b < 0 {
+			b = out.ofLine[a.lo]
+		}
+		if b >= 0 {
+			out.groups[b] = append(out.groups[b], a.comment)
+		}
+	}
+	return out
+}
+
+type threadedComment struct {
+	comment PreviewComment
+	depth   int
+}
+
+func commentThreads(comments []PreviewComment) [][]threadedComment {
+	ids := make(map[int]bool, len(comments))
+	for _, c := range comments {
+		ids[c.ID] = true
+	}
+	children := map[int][]PreviewComment{}
+	var roots []PreviewComment
+	for _, c := range comments {
+		if c.Parent != 0 && ids[c.Parent] {
+			children[c.Parent] = append(children[c.Parent], c)
+			continue
+		}
+		roots = append(roots, c)
+	}
+	seen := make(map[int]bool, len(comments))
+	var walk func(c PreviewComment, depth int, out *[]threadedComment)
+	walk = func(c PreviewComment, depth int, out *[]threadedComment) {
+		if seen[c.ID] {
+			return
+		}
+		seen[c.ID] = true
+		*out = append(*out, threadedComment{comment: c, depth: depth})
+		for _, child := range children[c.ID] {
+			walk(child, depth+1, out)
+		}
+	}
+	threads := make([][]threadedComment, 0, len(roots))
+	for _, root := range roots {
+		thread := make([]threadedComment, 0, 1)
+		walk(root, 0, &thread)
+		threads = append(threads, thread)
+	}
+	return threads
+}
+
+type boxEdge uint8
+
+const (
+	boxEdgeTop boxEdge = iota
+	boxEdgeSep
+	boxEdgeBottom
+)
+
+func boxBorderRow(edge boxEdge, width int, color ranch.Color) []ranch.Span {
+	left, right := "┌", "┐"
+	switch edge {
+	case boxEdgeSep:
+		left, right = "├", "┤"
+	case boxEdgeBottom:
+		left, right = "└", "┘"
+	}
+	style := ranch.TextStyle{Color: color}
+	return []ranch.Span{
+		{Text: left, Style: style},
+		{Text: strings.Repeat("─", max(width-2, 0)), Style: style},
+		{Text: right, Style: style},
+	}
+}
+
+func boxContentRow(spans []ranch.Span, rowWidth int, border ranch.Color) []ranch.Span {
+	inner := max(rowWidth-4, 1)
+	used := 0
+	for _, span := range spans {
+		used += ranch.StringWidth(span.Text)
+	}
+	edge := ranch.TextStyle{Color: border}
+	out := make([]ranch.Span, 0, len(spans)+3)
+	out = append(out, ranch.Span{Text: "│ ", Style: edge})
+	out = append(out, spans...)
+	if used < inner {
+		out = append(out, ranch.Span{Text: strings.Repeat(" ", inner-used)})
+	}
+	out = append(out, ranch.Span{Text: " │", Style: edge})
+	return out
+}
+
+func threadRows(thread []threadedComment, rowWidth int, border ranch.Color) [][]ranch.Span {
+	inner := max(rowWidth-4, 1)
+	dim := ranch.TextStyle{Color: ranch.ColorHex(headerDim)}
+	bodyStyle := ranch.TextStyle{Color: ranch.ColorHex(defaultFg)}
+	rows := make([][]ranch.Span, 0, len(thread))
+	for _, tc := range thread {
+		c := tc.comment
+		status := strings.ToLower(c.Status)
+		if status == "" {
+			status = "open"
+		}
+		severity := strings.ToLower(c.Severity)
+		if severity == "" {
+			severity = "nit"
+		}
+		glyph, glyphColor := commentGlyph(c)
+		prefixWidth := tc.depth * 2
+		header := make([]ranch.Span, 0, 7)
+		if tc.depth > 0 {
+			header = append(header, ranch.Span{
+				Text:  strings.Repeat("  ", tc.depth) + "↳ ",
+				Style: ranch.TextStyle{Color: ranch.ColorHex(commentReplyColor)},
+			})
+			prefixWidth += 2
+		}
+		header = append(header,
+			ranch.Span{Text: glyph + " ", Style: ranch.TextStyle{Bold: true, Color: glyphColor}},
+			ranch.Span{Text: fmt.Sprintf("#%d ", c.ID), Style: ranch.TextStyle{Bold: true, Color: ranch.ColorHex(hashColor)}},
+			ranch.Span{Text: severity + " ", Style: ranch.TextStyle{Bold: true, Color: commentSeverityColor(severity)}},
+			ranch.Span{Text: "· ", Style: dim},
+			ranch.Span{Text: status, Style: ranch.TextStyle{Color: commentStatusColor(c)}},
+		)
+		headerWidth := 0
+		for _, span := range header {
+			headerWidth += ranch.StringWidth(span.Text)
+		}
+		if status == "resolved" || status == "wontfix" {
+			folded := ranch.TextStyle{Color: ranch.ColorHex(commentNitColor)}
+			lines := wrapCommentBody(c.Body, max(inner-headerWidth-3, 10))
+			row := append(slices.Clone(header),
+				ranch.Span{Text: " · ", Style: dim},
+				ranch.Span{Text: lines[0], Style: folded},
+			)
+			rows = append(rows, boxContentRow(row, rowWidth, border))
+			indent := strings.Repeat(" ", prefixWidth+2)
+			for _, extra := range lines[1:] {
+				rows = append(rows, boxContentRow([]ranch.Span{{Text: indent + extra, Style: folded}}, rowWidth, border))
+			}
+			continue
+		}
+		rows = append(rows, boxContentRow(header, rowWidth, border))
+		indent := strings.Repeat(" ", prefixWidth)
+		for _, line := range wrapCommentBody(c.Body, max(inner-prefixWidth, 10)) {
+			rows = append(rows, boxContentRow([]ranch.Span{{Text: indent + line, Style: bodyStyle}}, rowWidth, border))
+		}
+	}
+	return rows
+}
+
+func boxedDiffRow(line DiffLine, width, digits, cursor int, picked map[int]bool, border ranch.Color) ranch.Element {
+	inner := max(width-4, 1)
+	spans := diffRowSpans(line, inner, digits, cursor, picked)
+	used := 0
+	for _, span := range spans {
+		used += ranch.StringWidth(span.Text)
+	}
+	edge := ranch.TextStyle{Color: border}
+	out := make([]ranch.Span, 0, len(spans)+3)
+	out = append(out, ranch.Span{Text: "│ ", Style: edge})
+	out = append(out, spans...)
+	if used < inner {
+		out = append(out, ranch.Span{Text: strings.Repeat(" ", inner-used)})
+	}
+	out = append(out, ranch.Span{Text: " │", Style: edge})
+	return ranch.Spans{Lines: [][]ranch.Span{out}, Style: ranch.TextStyle{Color: ranch.ColorHex(defaultFg)}}
+}
+
+func buildPreviewRefs(wrapped []DiffLine, boxes previewBoxes, rowWidth int) []previewRowRef {
+	refs := make([]previewRowRef, 0, len(wrapped))
+	if len(boxes.groups) == 0 {
+		for i := range wrapped {
+			refs = append(refs, previewRowRef{lineIdx: i})
+		}
+		return refs
+	}
+	boxAt := func(src int) int {
+		if src < 0 || src >= len(boxes.ofLine) {
+			return -1
+		}
+		return boxes.ofLine[src]
+	}
+	for i := 0; i < len(wrapped); {
+		box := boxAt(wrapped[i].Src)
+		if box < 0 {
+			refs = append(refs, previewRowRef{lineIdx: i})
+			i++
+			continue
+		}
+		comments := boxes.groups[box]
+		border := boxBorderColor(comments)
+		refs = append(refs, previewRowRef{lineIdx: -1, spans: boxBorderRow(boxEdgeTop, rowWidth, border)})
+		for i < len(wrapped) && boxAt(wrapped[i].Src) == box {
+			refs = append(refs, previewRowRef{lineIdx: i, boxed: true, border: border})
+			i++
+		}
+		for _, thread := range commentThreads(comments) {
+			refs = append(refs, previewRowRef{lineIdx: -1, spans: boxBorderRow(boxEdgeSep, rowWidth, border)})
+			for _, row := range threadRows(thread, rowWidth, border) {
+				refs = append(refs, previewRowRef{lineIdx: -1, spans: row})
+			}
+		}
+		refs = append(refs, previewRowRef{lineIdx: -1, spans: boxBorderRow(boxEdgeBottom, rowWidth, border)})
+	}
+	return refs
+}
+
+func (p *Preview) previewWidth() int {
+	width, _ := p.layout.Dimensions()
+	sidebarWidth := SidebarWidth(width, p.layout.SidebarWidth.Get())
+	if p.layout.Expanded.Get() {
+		sidebarWidth = 0
+	}
+	return max(width-sidebarWidth, 10)
+}
+
+func (p *Preview) rows(lines []DiffLine, comments []PreviewComment) ([]DiffLine, []previewRowRef, int) {
+	_, height := p.layout.Dimensions()
+	inner := previewInner(height)
+	rowWidth := max(p.previewWidth()-2, 4)
+	boxes := buildBoxes(lines, comments)
+	wrapped := p.wrapped(lines, rowWidth, comments)
+	refs := buildPreviewRefs(wrapped, boxes, rowWidth)
+	if len(refs) > inner && rowWidth > 8 {
+		rowWidth--
+		wrapped = p.wrapped(lines, rowWidth, comments)
+		refs = buildPreviewRefs(wrapped, boxes, rowWidth)
+	}
+	return wrapped, refs, rowWidth
+}
+
 func (p *Preview) ensureVisible(cur int) {
-	wrapped := p.wrapped(p.state.Lines.Get())
+	wrapped, refs, _ := p.rows(p.state.Lines.Get(), p.state.Comments.Get())
 	row := -1
-	for i, line := range wrapped {
-		if line.Src == cur {
+	for i, ref := range refs {
+		if ref.lineIdx >= 0 && wrapped[ref.lineIdx].Src == cur {
 			row = i
 			break
 		}
@@ -275,7 +758,8 @@ func (p *Preview) Set(title string, lines []DiffLine, reset bool) {
 		return
 	}
 	_, height := p.layout.Dimensions()
-	maxOffset := max(len(WrapLines(lines, p.contentWidth(lines)))-previewInner(height), 0)
+	_, refs, _ := p.rows(lines, p.state.Comments.Get())
+	maxOffset := max(len(refs)-previewInner(height), 0)
 	p.state.ScrollPos.Set(clamp(p.state.ScrollPos.Get(), 0, maxOffset))
 }
 
@@ -301,30 +785,35 @@ func (p *Preview) Scroll(delta int) {
 
 func (p *Preview) maxScroll() int {
 	_, height := p.layout.Dimensions()
-	lines := p.wrapped(p.state.Lines.Get())
-	return max(len(lines)-previewInner(height), 0)
+	_, refs, _ := p.rows(p.state.Lines.Get(), p.state.Comments.Get())
+	return max(len(refs)-previewInner(height), 0)
 }
 
 func (p *Preview) contentWidth(lines []DiffLine) int {
-	width, _ := p.layout.Dimensions()
-	sidebarWidth := SidebarWidth(width, p.layout.SidebarWidth.Get())
-	if p.layout.Expanded.Get() {
-		sidebarWidth = 0
-	}
-	previewWidth := max(width-sidebarWidth, 10)
-	return max(previewWidth-2-1-gutterCols(gutterDigits(lines)), 1)
+	return max(p.previewWidth()-2-gutterCols(gutterDigits(lines)), 1)
 }
 
-func (p *Preview) wrapped(lines []DiffLine) []DiffLine {
-	width := p.contentWidth(lines)
+func (p *Preview) wrapped(lines []DiffLine, rowWidth int, comments []PreviewComment) []DiffLine {
+	width := max(rowWidth-gutterCols(gutterDigits(lines)), 1)
+	boxes := buildBoxes(lines, comments)
 	version := p.state.Lines.Version()
+	commentVersion := p.state.Comments.Version()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.cache != nil && p.cacheVersion == version && p.cacheWidth == width {
+	if p.cache != nil && p.cacheVersion == version && p.cacheComments == commentVersion && p.cacheWidth == width {
 		return p.cache
 	}
-	p.cache = WrapLines(lines, width)
+	out := make([]DiffLine, 0, len(lines))
+	for _, line := range lines {
+		lineWidth := width
+		if line.Src >= 0 && line.Src < len(boxes.byLine) && boxes.byLine[line.Src] {
+			lineWidth = max(width-4, 1)
+		}
+		out = append(out, wrapLine(line, lineWidth)...)
+	}
+	p.cache = out
 	p.cacheVersion = version
+	p.cacheComments = commentVersion
 	p.cacheWidth = width
 	return p.cache
 }
@@ -361,7 +850,8 @@ func (p *Preview) Render() ranch.Element {
 	}
 	previewWidth := max(width-sidebarWidth, 10)
 	inner := previewInner(height)
-	wrapped := p.wrapped(lines)
+	comments := p.state.Comments.Use()
+	wrapped, refs, rowWidth := p.rows(lines, comments)
 	label := title
 	if stats != "" {
 		label = title + " · " + stats
@@ -382,8 +872,6 @@ func (p *Preview) Render() ranch.Element {
 	} else {
 		cursor := p.state.Cursor.Use()
 		picked := p.state.Picked.Use()
-		marks := p.state.Marks.Use()
-		rowWidth := previewWidth - 2
 		digits := gutterDigits(wrapped)
 		child = ranch.ListView{
 			Style: ranch.ScrollStyle{
@@ -391,11 +879,21 @@ func (p *Preview) Render() ranch.Element {
 				ScrollBar: ranch.ScrollBarThin,
 				HideAfter: scrollBarIdle,
 			},
-			Count:     len(wrapped),
+			Count:     len(refs),
 			RowHeight: 1,
 			Offset:    p.state.ScrollPos,
 			Row: func(i int) ranch.Element {
-				return diffRow(wrapped[i], rowWidth, digits, cursor, picked, marks)
+				ref := refs[i]
+				if ref.lineIdx < 0 {
+					return ranch.Spans{
+						Lines: [][]ranch.Span{ref.spans},
+						Style: ranch.TextStyle{Color: ranch.ColorHex(defaultFg)},
+					}
+				}
+				if ref.boxed {
+					return boxedDiffRow(wrapped[ref.lineIdx], rowWidth, digits, cursor, picked, ref.border)
+				}
+				return diffRow(wrapped[ref.lineIdx], rowWidth, digits, cursor, picked)
 			},
 		}
 	}
