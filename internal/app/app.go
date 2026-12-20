@@ -1,6 +1,9 @@
 package app
 
 import (
+	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -9,6 +12,8 @@ import (
 
 	"github.com/bluespada/ranch"
 	"github.com/bluespada/sit/internal/components"
+	"github.com/bluespada/sit/internal/config"
+	"github.com/bluespada/sit/internal/review"
 	"github.com/bluespada/sit/internal/state"
 	"github.com/bluespada/sit/internal/util/git"
 	"github.com/bluespada/sit/internal/util/watch"
@@ -24,6 +29,7 @@ type Repo interface {
 	Head() (string, error)
 	Branches() ([]git.Branch, error)
 	Log(limit int) ([]git.Commit, error)
+	LogGraph(limit int) ([]git.Commit, error)
 	Diff(change git.Change) (string, error)
 	Show(hash string) (string, error)
 	BranchLog(name string) (string, error)
@@ -35,10 +41,28 @@ type Repo interface {
 	DiscardUntracked(path string) error
 	Commit(message string) error
 	Checkout(name string) error
+	CreateBranch(name string) error
+	RenameBranch(old, name string) error
+	DeleteBranch(name string) error
+	Merge(name string) error
+	Fetch() error
+	Pull() error
+	Push() error
+	StashList() ([]git.Stash, error)
+	StashPush(message string) error
+	StashPop(ref string) error
+	StashDrop(ref string) error
+	LastCommitMessage() (string, error)
+	AmendCommit(message string) error
+	ApplyCached(patch string, reverse bool) error
+	Conflicts() ([]string, error)
+	Reflog(limit int) ([]git.ReflogEntry, error)
+	ResetHard(hash string) error
+	Root() string
+	GitDir() (string, error)
 }
 
 type App struct {
-	ranch.StateSet
 	repo     Repo
 	repoName string
 	layout   *state.Layout
@@ -53,45 +77,51 @@ type App struct {
 	previewSeq   atomic.Uint64
 	previewStop  func()
 	previewAfter func(d time.Duration, fn func()) (stop func())
-	helpOpen     atomic.Bool
-	menuOpen     atomic.Bool
-	menuPick     func(int)
+	lineMode     atomic.Bool
+	reviewMode   atomic.Bool
 	jobs         chan func()
 	stop         chan struct{}
 	tickerStop   chan struct{}
 	watcher      *watch.Watcher
+	out          io.Writer
+	allCommits   []components.Commit
+	commitFilter string
+	review       *review.Review
+	reviewPath   string
+	reviewSaved  string
+	reviewIndex  int
+	keys         map[string]string
 }
 
 func New(repo Repo, repoName string) (*App, error) {
-	a := &App{repo: repo, repoName: repoName, layout: state.NewLayout()}
+	a := &App{repo: repo, repoName: repoName, layout: state.NewLayout(), out: os.Stdout}
 	a.previewAfter = func(d time.Duration, fn func()) func() {
 		timer := time.AfterFunc(d, fn)
 		return func() { timer.Stop() }
 	}
 	a.header = components.NewHeader(a.layout)
-	a.files = components.NewFiles(a.layout, a.selectFile, a.ResizeSidebar)
-	a.branches = components.NewBranches(a.layout, a.selectBranch, a.ResizeSidebar)
-	a.commits = components.NewCommits(a.layout, a.selectCommit, a.ResizeSidebar)
-	a.preview = components.NewPreview(a.layout, a.ScrollPreview, a.ScrollPreviewTo)
+	a.files = components.NewFiles(a.layout, a.selectFile)
+	a.branches = components.NewBranches(a.layout, a.selectBranch)
+	a.commits = components.NewCommits(a.layout, a.selectCommit)
+	a.preview = components.NewPreview(a.layout)
 	a.footer = components.NewFooter(a.layout, a.SetDraft, a.toggleHelp)
 	a.menu = components.NewMenu()
+	a.reviewIndex = -1
+	a.keys = buildKeymap(nil)
 
-	a.Use(&a.layout.Focus)
-	a.Use(&a.layout.SidebarWidth)
-	a.Use(&a.layout.Width)
-	a.Use(&a.layout.Height)
-	a.Use(&a.layout.FilesHeight)
-	a.Use(&a.layout.BranchesHeight)
-	a.Use(&a.layout.CommitsHeight)
-	a.header.Bind(&a.StateSet)
-	a.files.Bind(&a.StateSet)
-	a.branches.Bind(&a.StateSet)
-	a.commits.Bind(&a.StateSet)
-	a.preview.Bind(&a.StateSet)
-	a.footer.Bind(&a.StateSet)
-	a.menu.Bind(&a.StateSet)
+	gitDir, _ := a.repo.GitDir()
+	cfg, cfgErr := config.Load(gitDir)
+	components.ApplyTheme(cfg.Theme)
+	a.keys = buildKeymap(cfg.Keys)
 
+	loadErr := a.loadReview()
 	a.refreshCore()
+	if loadErr != nil {
+		a.footer.SetNotice("review: "+loadErr.Error(), true)
+	}
+	if cfgErr != nil {
+		a.footer.SetNotice("config: "+cfgErr.Error(), true)
+	}
 	return a, nil
 }
 
@@ -122,7 +152,7 @@ func (a *App) refreshCore() {
 		a.footer.SetNotice("branches: "+err.Error(), true)
 		return
 	}
-	commits, err := a.repo.Log(logLimit)
+	commits, err := a.repo.LogGraph(logLimit)
 	if err != nil {
 		a.footer.SetNotice("commits: "+err.Error(), true)
 		return
@@ -147,9 +177,10 @@ func (a *App) refreshCore() {
 	tracking := status.Upstream != "" && !status.Detached
 	for i, c := range commits {
 		pushed := tracking && i >= status.Ahead
-		cm = append(cm, components.Commit{Hash: c.Hash, Subject: c.Subject, Pushed: pushed})
+		cm = append(cm, components.Commit{Hash: c.Hash, Subject: c.Subject, Graph: c.Graph, Pushed: pushed})
 	}
-	a.commits.SetItems(cm)
+	a.allCommits = cm
+	a.applyCommitFilter()
 	if a.footer.Notice().Error {
 		a.footer.ClearNotice()
 	}
@@ -157,12 +188,75 @@ func (a *App) refreshCore() {
 	a.applyPreview(v, false)
 }
 
+func (a *App) SetOut(w io.Writer) {
+	if w != nil {
+		a.out = w
+	}
+}
+
+func (a *App) prompt(title, initial string, onValue func(string)) {
+	ranch.ShowModal(ranch.Modal{
+		Content: components.NewPrompt(title, initial),
+		OnClose: func(result any) {
+			value, ok := result.(string)
+			if !ok {
+				return
+			}
+			onValue(value)
+		},
+	})
+}
+
+func (a *App) confirm(title, message string, onYes func()) {
+	ranch.ShowModal(ranch.Modal{
+		Content: components.NewConfirm(title, message),
+		OnClose: func(result any) {
+			if ok, _ := result.(bool); ok {
+				onYes()
+			}
+		},
+	})
+}
+
+func (a *App) applyCommitFilter() {
+	if a.commitFilter == "" {
+		a.commits.SetItems(a.allCommits)
+		return
+	}
+	a.commits.SetItems(filterCommits(a.allCommits, a.commitFilter))
+}
+
+func filterCommits(commits []components.Commit, filter string) []components.Commit {
+	needle := strings.ToLower(filter)
+	out := make([]components.Commit, 0, len(commits))
+	for _, c := range commits {
+		if strings.Contains(strings.ToLower(c.Hash+" "+c.Subject), needle) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (a *App) startFilter() {
+	a.prompt("Filter commits", a.commitFilter, func(value string) {
+		a.commitFilter = strings.TrimSpace(value)
+		a.applyCommitFilter()
+		if a.commitFilter == "" {
+			a.footer.SetNotice("filter cleared", false)
+			return
+		}
+		a.footer.SetNotice(fmt.Sprintf("filter: %s (%d)", a.commitFilter, len(a.commits.Items())), false)
+	})
+}
+
 func (a *App) applyPreview(v previewData, reset bool) {
 	if v.image != "" {
 		a.preview.SetImage(v.title, v.image)
+		a.refreshMarks()
 		return
 	}
 	a.preview.Set(v.title, v.lines, reset)
+	a.refreshMarks()
 }
 
 type previewData struct {
@@ -183,6 +277,9 @@ func (a *App) buildPreview() previewData {
 	focus := a.layout.Focus.Get()
 	switch focus {
 	case state.FocusFiles:
+		if marked := a.files.MarkedChanges(); len(marked) > 0 {
+			return a.markedPreview(marked)
+		}
 		selection, ok := a.files.Selection()
 		if !ok {
 			return previewData{title: "Preview"}
@@ -319,6 +416,23 @@ func (a *App) requestPreview(reset bool) {
 	})
 }
 
+func (a *App) markedPreview(marked []git.Change) previewData {
+	title := fmt.Sprintf("Marked · %d files", len(marked))
+	var combined strings.Builder
+	for _, c := range marked {
+		if isImagePath(c.Path) {
+			continue
+		}
+		text, err := a.repo.Diff(c)
+		if err != nil {
+			a.footer.SetNotice(err.Error(), true)
+			return previewData{title: title}
+		}
+		appendDiff(&combined, c.Path, text)
+	}
+	return previewData{title: title, lines: components.HighlightDiff(combined.String(), "")}
+}
+
 func appendDiff(b *strings.Builder, path, text string) {
 	if !strings.HasPrefix(text, "diff --git ") {
 		b.WriteString("diff --git a/" + path + " b/" + path + "\n")
@@ -384,12 +498,24 @@ func (a *App) toggleStage() {
 	if a.layout.Focus.Get() != state.FocusFiles {
 		return
 	}
+	if marked := a.files.MarkedChanges(); len(marked) > 0 {
+		if blockers := a.openBlockersForMarked(marked); blockers > 0 {
+			a.footer.SetNotice(fmt.Sprintf("blocked by %d open blocker comment(s)", blockers), true)
+			return
+		}
+		a.stageMarked(marked)
+		return
+	}
 	if a.files.Activate() {
 		a.requestPreview(true)
 		return
 	}
 	c, ok := a.files.Selected()
 	if !ok {
+		return
+	}
+	if blockers := a.openBlockersFor(c.Path); blockers > 0 {
+		a.footer.SetNotice(fmt.Sprintf("blocked by %d open blocker comment(s) on %s", blockers, c.Path), true)
 		return
 	}
 	a.run(func() {
@@ -410,6 +536,81 @@ func (a *App) toggleStage() {
 		} else {
 			a.footer.SetNotice("staged "+c.Path, false)
 		}
+	})
+}
+
+func (a *App) stageMarked(marked []git.Change) {
+	a.run(func() {
+		unstaged := 0
+		staged := 0
+		for _, c := range marked {
+			if c.Staged {
+				if err := a.repo.Unstage(c.Path); err != nil {
+					a.footer.SetNotice("unstage: "+err.Error(), true)
+					return
+				}
+				unstaged++
+				continue
+			}
+			if err := a.repo.Stage(c.Path); err != nil {
+				a.footer.SetNotice("stage: "+err.Error(), true)
+				return
+			}
+			staged++
+		}
+		a.files.ClearMarks()
+		a.refreshCore()
+		if staged > 0 && unstaged == 0 {
+			a.footer.SetNotice(fmt.Sprintf("staged %d files", staged), false)
+			return
+		}
+		if unstaged > 0 && staged == 0 {
+			a.footer.SetNotice(fmt.Sprintf("unstaged %d files", unstaged), false)
+			return
+		}
+		a.footer.SetNotice(fmt.Sprintf("staged %d, unstaged %d files", staged, unstaged), false)
+	})
+}
+
+func (a *App) extendMark(delta int) {
+	if a.layout.Focus.Get() != state.FocusFiles {
+		return
+	}
+	a.files.ExtendMark(delta)
+	a.requestPreview(false)
+}
+
+func (a *App) toggleMark() {
+	if a.layout.Focus.Get() != state.FocusFiles {
+		return
+	}
+	a.files.ToggleMark()
+	a.requestPreview(false)
+}
+
+func (a *App) startAmend() {
+	if a.footer.Editing() {
+		return
+	}
+	a.run(func() {
+		message, err := a.repo.LastCommitMessage()
+		if err != nil {
+			a.footer.SetNotice("amend: "+err.Error(), true)
+			return
+		}
+		a.prompt("Amend last commit", message, func(value string) {
+			if value == "" {
+				return
+			}
+			a.run(func() {
+				if err := a.repo.AmendCommit(value); err != nil {
+					a.footer.SetNotice("amend: "+err.Error(), true)
+					return
+				}
+				a.footer.SetNotice("amended: "+firstLine(value), false)
+				a.refreshCore()
+			})
+		})
 	})
 }
 
@@ -453,6 +654,12 @@ func (a *App) startCommit() {
 	if a.footer.Editing() {
 		return
 	}
+	if a.review != nil {
+		if blockers := a.review.OpenBlockers(); len(blockers) > 0 {
+			a.footer.SetNotice(fmt.Sprintf("blocked by %d open blocker comment(s)", len(blockers)), true)
+			return
+		}
+	}
 	if !a.files.HasStaged() {
 		a.footer.SetNotice("nothing staged to commit", true)
 		return
@@ -486,7 +693,15 @@ func (a *App) escape() {
 		a.footer.SetNotice("commit cancelled", false)
 		return
 	}
-	ranch.Quit()
+	if a.files.HasMarks() {
+		a.files.ClearMarks()
+		a.footer.SetNotice("marks cleared", false)
+		a.requestPreview(true)
+		return
+	}
+	if a.footer.Notice().Error {
+		a.footer.ClearNotice()
+	}
 }
 
 func (a *App) refresh() {
@@ -501,63 +716,124 @@ func (a *App) SetDraft(value string) {
 
 func (a *App) ScrollPreview(delta int) { a.preview.Scroll(delta) }
 
-func (a *App) ScrollPreviewTo(fraction float64) { a.preview.ScrollTo(fraction) }
+func (a *App) toggleLineMode() {
+	if a.lineMode.Load() {
+		a.exitLineMode()
+		return
+	}
+	if len(a.preview.Lines()) == 0 {
+		a.footer.SetNotice("no diff to stage", true)
+		return
+	}
+	a.preview.EnterLineMode()
+	a.lineMode.Store(true)
+	a.footer.SetNotice("line mode: j/k move · v range · x pick · space apply · esc exit", false)
+}
 
-func (a *App) Keybinds() []ranch.Keybind {
-	if a.helpOpen.Load() {
-		return []ranch.Keybind{
-			{Keys: []ranch.KeyCode{ranch.KeyEsc, '?', 'q', 'Q'}, Handler: a.toggleHelp},
-			{Mods: ranch.ModCtrl, Key: 'c', Handler: ranch.Quit},
+func (a *App) exitLineMode() {
+	a.lineMode.Store(false)
+	a.preview.ExitLineMode()
+	a.footer.ClearNotice()
+}
+
+func isEscapeKey(key ranch.Key) bool {
+	return key.Code == ranch.KeyEsc && (key.Mods == 0 || key.Mods == ranch.ModAlt)
+}
+
+func (a *App) lineKey(key ranch.Key) bool {
+	if isEscapeKey(key) {
+		a.exitLineMode()
+		return true
+	}
+	if key.Mods != 0 {
+		return false
+	}
+	switch key.Code {
+	case ranch.KeyDown, 'j':
+		a.preview.MoveCursor(1)
+	case ranch.KeyUp, 'k':
+		a.preview.MoveCursor(-1)
+	case ranch.KeyHome, 'g':
+		a.preview.JumpCursor(true)
+	case ranch.KeyEnd:
+		a.preview.JumpCursor(false)
+	case 'v':
+		a.preview.BeginRange()
+	case 'x':
+		a.preview.TogglePick()
+	case ranch.KeySpace:
+		a.applyLineStage()
+	}
+	return true
+}
+
+func (a *App) applyLineStage() {
+	if a.layout.Focus.Get() != state.FocusFiles {
+		a.footer.SetNotice("line staging needs a file diff", true)
+		return
+	}
+	if len(a.files.MarkedChanges()) > 0 {
+		a.footer.SetNotice("clear marks to stage lines", true)
+		return
+	}
+	selection, ok := a.files.Selection()
+	if !ok || selection.Dir {
+		a.footer.SetNotice("select a single file diff", true)
+		return
+	}
+	change := selection.Change
+	picks := a.preview.PickedLines()
+	if len(picks) == 0 {
+		picks = a.preview.HunkPicks()
+	}
+	if len(picks) == 0 {
+		a.footer.SetNotice("nothing to stage here", true)
+		return
+	}
+	a.preview.ClearSelection()
+	if change.Code == '?' {
+		a.gitOp("stage", func() error { return a.repo.Stage(change.Path) }, "staged "+change.Path)
+		return
+	}
+	patch, ok := components.BuildStagePatch(a.preview.Lines(), picks)
+	if !ok {
+		a.footer.SetNotice("nothing to stage here", true)
+		return
+	}
+	reverse := change.Staged
+	a.run(func() {
+		if err := a.repo.ApplyCached(patch, reverse); err != nil {
+			a.footer.SetNotice("apply: "+err.Error(), true)
+			return
 		}
-	}
-	if a.menuOpen.Load() {
-		return []ranch.Keybind{
-			{Keys: []ranch.KeyCode{ranch.KeyDown, 'j'}, Handler: func() { a.menu.Move(1) }},
-			{Keys: []ranch.KeyCode{ranch.KeyUp, 'k'}, Handler: func() { a.menu.Move(-1) }},
-			{Key: ranch.KeyEnter, Handler: a.menuAccept},
-			{Keys: []ranch.KeyCode{ranch.KeyEsc, 'q'}, Handler: a.menuCancel},
-			{Mods: ranch.ModCtrl, Key: 'c', Handler: ranch.Quit},
+		a.refreshCore()
+		if reverse {
+			a.footer.SetNotice("unstaged lines", false)
+			return
 		}
+		a.footer.SetNotice("staged lines", false)
+	})
+}
+
+func (a *App) OnKey(key ranch.Key) bool {
+	if a.lineMode.Load() {
+		return a.lineKey(key)
 	}
-	return []ranch.Keybind{
-		{Keys: []ranch.KeyCode{ranch.KeyDown, 'j'}, Handler: func() { a.move(1) }},
-		{Keys: []ranch.KeyCode{ranch.KeyUp, 'k'}, Handler: func() { a.move(-1) }},
-		{Keys: []ranch.KeyCode{ranch.KeyHome, 'g'}, Handler: func() { a.jump(true) }},
-		{Mods: ranch.ModShift, Keys: []ranch.KeyCode{ranch.KeyEnd, ranch.KeyG}, Handler: func() { a.jump(false) }},
-		{Key: ranch.KeyTab, Handler: func() { a.setFocus(a.layout.Focus.Get().Next()) }},
-		{Mods: ranch.ModShift, Key: ranch.KeyTab, Handler: func() { a.setFocus(a.layout.Focus.Get().Prev()) }},
-		{Key: '1', Handler: func() { a.setFocus(state.FocusFiles) }},
-		{Key: '2', Handler: func() { a.setFocus(state.FocusBranches) }},
-		{Key: '3', Handler: func() { a.setFocus(state.FocusCommits) }},
-		{Key: ranch.KeySpace, Handler: a.toggleStage},
-		{Key: 'c', Handler: a.startCommit},
-		{Key: ranch.KeyEnter, Handler: a.enter},
-		{Key: ranch.KeyEsc, Handler: a.escape},
-		{Keys: []ranch.KeyCode{'q', 'Q'}, Handler: ranch.Quit},
-		{Mods: ranch.ModCtrl, Key: 'c', Handler: ranch.Quit},
-		{Key: 'r', Handler: a.refresh},
-		{Key: 'd', Handler: a.openDiscardMenu},
-		{Key: '[', Handler: func() { a.ResizeSidebar(-2) }},
-		{Key: ']', Handler: func() { a.ResizeSidebar(2) }},
-		{Key: '?', Handler: a.toggleHelp},
-		{Mods: ranch.ModShift, Key: ranch.KeyJ, Handler: func() { a.ScrollPreview(1) }},
-		{Mods: ranch.ModShift, Key: ranch.KeyK, Handler: func() { a.ScrollPreview(-1) }},
-		{Key: ranch.KeyPgDown, Handler: func() { a.ScrollPreview(10) }},
-		{Key: ranch.KeyPgUp, Handler: func() { a.ScrollPreview(-10) }},
+	if a.reviewMode.Load() {
+		return a.reviewKey(key)
 	}
+	if key.Mods == ranch.ModCtrl && key.Code == 'c' {
+		ranch.Quit()
+		return true
+	}
+	action, ok := a.keys[keySig(key)]
+	if !ok {
+		return false
+	}
+	return a.runAction(action)
 }
 
 func firstLine(text string) string {
 	line, _, _ := strings.Cut(text, "\n")
 	return line
-}
-
-func clamp(v, lo, hi int) int {
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
 }

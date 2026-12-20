@@ -8,7 +8,7 @@ import (
 	"github.com/bluespada/sit/internal/state"
 )
 
-const headerBackground = "#1F2233"
+var headerBackground = "#1F2233"
 
 type HeaderInfo struct {
 	RepoName string
@@ -22,25 +22,20 @@ type HeaderInfo struct {
 }
 
 type HeaderState struct {
-	Info state.Signal[HeaderInfo]
+	Info *ranch.Store[HeaderInfo]
 }
 
 type Header struct {
 	state  HeaderState
 	layout *state.Layout
-	scope  *ranch.Scope
 }
 
 func NewHeader(layout *state.Layout) *Header {
-	h := &Header{layout: layout}
-	h.state.Info.Init(HeaderInfo{RepoName: "sit"})
-	h.scope = ranch.NewScope(h.Render)
-	return h
+	return &Header{
+		layout: layout,
+		state:  HeaderState{Info: ranch.NewStore(HeaderInfo{RepoName: "sit"})},
+	}
 }
-
-func (h *Header) Bind(set *ranch.StateSet) { set.Use(h.state.Info.Field()) }
-
-func (h *Header) Scope() ranch.Element { return h.scope }
 
 func (h *Header) Set(info HeaderInfo) {
 	if h.state.Info.Get() == info {
@@ -52,8 +47,8 @@ func (h *Header) Set(info HeaderInfo) {
 func (h *Header) Info() HeaderInfo { return h.state.Info.Get() }
 
 func (h *Header) Render() ranch.Element {
-	info := ranch.UseField(h.state.Info.Field())
-	width := ranch.UseField(h.layout.Width.Field())
+	info := h.state.Info.Use()
+	width := h.layout.Width.Use()
 	return headerView(info, width)
 }
 
@@ -78,24 +73,21 @@ func headerView(info HeaderInfo, width int) ranch.Element {
 			Gap:        2,
 			Width:      width,
 			Height:     1,
-			Padding:    ranch.StylePadding{Left: 1, Right: 1},
+			Padding:    ranch.Padding{Left: 1, Right: 1},
 			Background: ranch.ColorHex(headerBackground),
 		},
 		Children: []ranch.Element{
 			ranch.Text{
-				Style:    ranch.TextStyle{Bold: true, Color: ranch.ColorHex("#7AA2F7")},
-				Child:    name,
-				Overflow: ranch.TextOverflowClip,
+				Style: clipped(ranch.TextStyle{Bold: true, Color: ranch.ColorHex("#7AA2F7")}),
+				Child: name,
 			},
 			ranch.Text{
-				Style:    ranch.TextStyle{Color: ranch.ColorCyan},
-				Child:    branch,
-				Overflow: ranch.TextOverflowClip,
+				Style: clipped(ranch.TextStyle{Color: ranch.ColorCyan}),
+				Child: branch,
 			},
 			ranch.Text{
-				Style:    ranch.TextStyle{Color: syncColor(info)},
-				Child:    syncLabel(info),
-				Overflow: ranch.TextOverflowClip,
+				Style: clipped(ranch.TextStyle{Color: syncColor(info)}),
+				Child: syncLabel(info),
 			},
 		},
 	}

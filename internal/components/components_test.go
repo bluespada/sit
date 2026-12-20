@@ -17,11 +17,21 @@ func collectText(e ranch.Element, out *[]string) {
 		}
 	case ranch.ScrollView:
 		collectText(v.Child, out)
+	case ranch.ListView:
+		for i := 0; i < v.Count; i++ {
+			if row := v.Row(i); row != nil {
+				collectText(row, out)
+			}
+		}
 	case ranch.Text:
 		*out = append(*out, v.Child)
-	case Highlighted:
+	case ranch.Spans:
 		for _, line := range v.Lines {
-			*out = append(*out, lineText(line))
+			var b strings.Builder
+			for _, span := range line {
+				b.WriteString(span.Text)
+			}
+			*out = append(*out, b.String())
 		}
 	case ranch.Input:
 		*out = append(*out, "input:"+v.Value)
@@ -43,7 +53,7 @@ func sampleChanges() []git.Change {
 }
 
 func TestFilesShouldOrderStagedThenUnstagedThenUntracked(t *testing.T) {
-	files := NewFiles(state.NewLayout(), nil, nil)
+	files := NewFiles(state.NewLayout(), nil)
 
 	files.SetChanges(sampleChanges())
 
@@ -54,7 +64,7 @@ func TestFilesShouldOrderStagedThenUnstagedThenUntracked(t *testing.T) {
 }
 
 func TestFilesRenderShouldShowTreeAndSelection(t *testing.T) {
-	files := NewFiles(state.NewLayout(), nil, nil)
+	files := NewFiles(state.NewLayout(), nil)
 	files.SetChanges([]git.Change{
 		{Path: "internal/app/app.go", Code: '?', Staged: false},
 		{Path: "internal/app/shell.go", Code: '?', Staged: false},
@@ -74,7 +84,7 @@ func TestFilesRenderShouldShowTreeAndSelection(t *testing.T) {
 }
 
 func TestFilesMoveShouldCenterCursorAndClamp(t *testing.T) {
-	files := NewFiles(state.NewLayout(), nil, nil)
+	files := NewFiles(state.NewLayout(), nil)
 	changes := make([]git.Change, 0, 12)
 	for i := range 12 {
 		changes = append(changes, git.Change{Path: string(rune('a'+i)) + ".go", Code: '?', Staged: false})
@@ -83,8 +93,8 @@ func TestFilesMoveShouldCenterCursorAndClamp(t *testing.T) {
 
 	files.Move(8)
 	scroll := files.state.ScrollPos.Get()
-	if scroll != 6 {
-		t.Fatalf("scroll = %d after move, want 6 centered", scroll)
+	if scroll != 5 {
+		t.Fatalf("scroll = %d after move, want 5 centered", scroll)
 	}
 
 	for range 20 {
@@ -95,63 +105,53 @@ func TestFilesMoveShouldCenterCursorAndClamp(t *testing.T) {
 	}
 }
 
-func TestFilesScrollShouldMoveViewportAndClamp(t *testing.T) {
-	files := NewFiles(state.NewLayout(), nil, nil)
+func TestFilesScrollShouldHandOffsetToEngine(t *testing.T) {
+	files := NewFiles(state.NewLayout(), nil)
 	changes := make([]git.Change, 0, 30)
 	for i := range 30 {
 		changes = append(changes, git.Change{Path: string(rune('a'+i%26)) + ".go", Code: '?', Staged: false})
 	}
 	files.SetChanges(changes)
 
-	files.Scroll(2)
-	if got := files.state.ScrollPos.Get(); got != 2 {
-		t.Fatalf("scroll = %d, want 2", got)
+	files.state.ScrollPos.Set(4)
+	view, ok := findFirstScroll(files.Render())
+	if !ok {
+		t.Fatal("no scroll view in files panel")
 	}
-
-	files.Scroll(1000)
-	maxOffset := 31 - panelInner(30)
-	if got := files.state.ScrollPos.Get(); got != maxOffset {
-		t.Fatalf("scroll = %d, want clamped %d", got, maxOffset)
+	if view.Offset != files.state.ScrollPos {
+		t.Fatal("scroll view does not share the files offset store")
 	}
-
-	files.ScrollTo(0)
-	if got := files.state.ScrollPos.Get(); got != 0 {
-		t.Fatalf("scroll = %d after fraction 0, want 0", got)
+	if view.Offset.Get() != 4 {
+		t.Fatalf("offset = %d, want 4", view.Offset.Get())
 	}
 }
 
-func TestFilesScrollShouldShowScrollBarThenHideWhenIdle(t *testing.T) {
-	files := NewFiles(state.NewLayout(), nil, nil)
+func TestFilesRenderShouldAutoHideScrollBar(t *testing.T) {
+	files := NewFiles(state.NewLayout(), nil)
 	files.SetChanges(sampleChanges())
 
-	first, _ := findFirstScroll(files.Render())
-	if !first.HideScrollBar {
-		t.Fatal("scrollbar should start hidden")
+	view, ok := findFirstScroll(files.Render())
+	if !ok {
+		t.Fatal("no scroll view in files panel")
 	}
-
-	files.Scroll(1)
-	second, _ := findFirstScroll(files.Render())
-	if second.HideScrollBar {
-		t.Fatal("scrollbar should show after scrolling")
+	if view.Style.ScrollBar != ranch.ScrollBarThin {
+		t.Fatalf("scrollbar = %v, want thin", view.Style.ScrollBar)
 	}
-
-	files.scrollBar.visible.Set(false)
-	third, _ := findFirstScroll(files.Render())
-	if !third.HideScrollBar {
-		t.Fatal("scrollbar should hide again when idle")
+	if view.Style.HideAfter != scrollBarIdle {
+		t.Fatalf("hide after = %v, want %v", view.Style.HideAfter, scrollBarIdle)
 	}
 }
 
 func TestFilesSelectShouldNotScrollViewport(t *testing.T) {
-	files := NewFiles(state.NewLayout(), nil, nil)
+	files := NewFiles(state.NewLayout(), nil)
 	changes := make([]git.Change, 0, 40)
 	for i := range 40 {
 		changes = append(changes, git.Change{Path: string(rune('a'+i%26)) + string(rune('a'+i/26)) + ".go", Code: '?', Staged: false})
 	}
 	files.SetChanges(changes)
-	files.Scroll(5)
+	files.state.ScrollPos.Set(5)
 
-	files.Select(0)
+	files.SelectVisible(0)
 
 	if got := files.state.ScrollPos.Get(); got != 5 {
 		t.Fatalf("scroll = %d after click select, want unchanged 5", got)
@@ -162,13 +162,13 @@ func TestFilesSelectShouldNotScrollViewport(t *testing.T) {
 }
 
 func TestBranchesSelectShouldNotScrollViewport(t *testing.T) {
-	branches := NewBranches(state.NewLayout(), nil, nil)
+	branches := NewBranches(state.NewLayout(), nil)
 	items := make([]Branch, 0, 40)
 	for i := range 40 {
 		items = append(items, Branch{Name: string(rune('a'+i%26)) + string(rune('a'+i/26))})
 	}
 	branches.SetItems(items)
-	branches.Scroll(4)
+	branches.state.ScrollPos.Set(4)
 
 	branches.Select(0)
 
@@ -178,13 +178,13 @@ func TestBranchesSelectShouldNotScrollViewport(t *testing.T) {
 }
 
 func TestCommitsSelectShouldNotScrollViewport(t *testing.T) {
-	commits := NewCommits(state.NewLayout(), nil, nil)
+	commits := NewCommits(state.NewLayout(), nil)
 	items := make([]Commit, 0, 40)
 	for i := range 40 {
 		items = append(items, Commit{Hash: string(rune('a' + i%26))})
 	}
 	commits.SetItems(items)
-	commits.Scroll(4)
+	commits.state.ScrollPos.Set(4)
 
 	commits.Select(0)
 
@@ -195,22 +195,22 @@ func TestCommitsSelectShouldNotScrollViewport(t *testing.T) {
 
 func TestFilesShouldCollapseAndExpandSelectedFolder(t *testing.T) {
 	layout := state.NewLayout()
-	files := NewFiles(layout, nil, nil)
+	files := NewFiles(layout, nil)
 	changes := []git.Change{
 		{Path: "internal/app/app.go", Code: '?', Staged: false},
 		{Path: "internal/app/shell.go", Code: '?', Staged: false},
 	}
 	files.SetChanges(changes)
 
-	if got := len(files.rows()); got != 6 {
-		t.Fatalf("expanded rows = %d, want header, root, two dirs, two files", got)
+	if got := len(files.rows()); got != 5 {
+		t.Fatalf("expanded rows = %d, want root, two dirs, two files", got)
 	}
 	files.SelectVisible(1)
 	if !files.Activate() {
 		t.Fatal("folder selection should activate")
 	}
-	if got := len(files.rows()); got != 3 {
-		t.Fatalf("collapsed rows = %d, want header, root, internal", got)
+	if got := len(files.rows()); got != 2 {
+		t.Fatalf("collapsed rows = %d, want root, internal", got)
 	}
 	selection, ok := files.Selection()
 	if !ok || !selection.Dir || selection.Path != "internal" {
@@ -219,42 +219,26 @@ func TestFilesShouldCollapseAndExpandSelectedFolder(t *testing.T) {
 	if !files.Activate() {
 		t.Fatal("second activate should expand")
 	}
-	if got := len(files.rows()); got != 6 {
-		t.Fatalf("re-expanded rows = %d, want 6", got)
+	if got := len(files.rows()); got != 5 {
+		t.Fatalf("re-expanded rows = %d, want 5", got)
 	}
 }
 
-func TestFilesRenderShouldWireWheelAndScrollbar(t *testing.T) {
-	files := NewFiles(state.NewLayout(), nil, nil)
+func TestFilesRenderShouldShareOffsetStoreWithEngine(t *testing.T) {
+	files := NewFiles(state.NewLayout(), nil)
 	scroll, ok := findFirstScroll(files.Render())
 	if !ok {
 		t.Fatal("no scroll view in files panel")
 	}
-	if scroll.OnScroll == nil || scroll.OnScrollTo == nil {
-		t.Fatal("files scroll view does not handle mouse wheel or scrollbar")
-	}
-}
-
-func TestFilesRenderShouldWireSidebarResize(t *testing.T) {
-	var gotDelta int
-	files := NewFiles(state.NewLayout(), nil, func(delta int) { gotDelta = delta })
-	box, ok := findResizable(files.Render())
-	if !ok {
-		t.Fatal("files panel is not resizable")
-	}
-	if box.Resize&ranch.ResizeRight == 0 {
-		t.Fatal("files panel does not expose right edge")
-	}
-	box.OnResize(ranch.Size{Width: 4})
-	if gotDelta != 4 {
-		t.Fatalf("resize delta = %d, want 4", gotDelta)
+	if scroll.Offset == nil {
+		t.Fatal("files scroll view has no offset store for engine wheel and bar handling")
 	}
 }
 
 func TestBranchesRenderShouldShowCurrentAndMove(t *testing.T) {
 	layout := state.NewLayout()
 	layout.Focus.Set(state.FocusBranches)
-	branches := NewBranches(layout, nil, nil)
+	branches := NewBranches(layout, nil)
 	branches.SetItems([]Branch{{Name: "main", Current: true}, {Name: "dev"}})
 
 	branches.Move(1)
@@ -273,7 +257,7 @@ func TestBranchesRenderShouldShowCurrentAndMove(t *testing.T) {
 func TestCommitsRenderShouldColorPushedGreenAndUnpushedYellow(t *testing.T) {
 	layout := state.NewLayout()
 	layout.Focus.Set(state.FocusCommits)
-	commits := NewCommits(layout, nil, nil)
+	commits := NewCommits(layout, nil)
 	commits.SetItems([]Commit{{Hash: "c1", Subject: "first", Pushed: false}, {Hash: "c2", Subject: "second", Pushed: true}})
 
 	tree := commits.Render()
@@ -308,10 +292,28 @@ func rowColorOf(e ranch.Element, text string) (ranch.Color, bool) {
 	return 0, false
 }
 
+func rowStyleOf(e ranch.Element, text string) (ranch.TextStyle, bool) {
+	switch v := e.(type) {
+	case ranch.ScrollView:
+		return rowStyleOf(v.Child, text)
+	case ranch.Box:
+		for _, child := range v.Children {
+			if got, ok := rowStyleOf(child, text); ok {
+				return got, true
+			}
+		}
+	case ranch.Text:
+		if strings.Contains(v.Child, text) {
+			return v.Style, true
+		}
+	}
+	return ranch.TextStyle{}, false
+}
+
 func TestCommitsRenderShouldShowRows(t *testing.T) {
 	layout := state.NewLayout()
 	layout.Focus.Set(state.FocusCommits)
-	commits := NewCommits(layout, nil, nil)
+	commits := NewCommits(layout, nil)
 	commits.SetItems([]Commit{{Hash: "c1", Subject: "first"}, {Hash: "c2", Subject: "second"}})
 
 	got := rendered(commits.Render())
@@ -323,8 +325,55 @@ func TestCommitsRenderShouldShowRows(t *testing.T) {
 	}
 }
 
+func TestCommitsRenderShouldShowGraphPrefix(t *testing.T) {
+	layout := state.NewLayout()
+	layout.Focus.Set(state.FocusCommits)
+	commits := NewCommits(layout, nil)
+	commits.SetItems([]Commit{{Hash: "c1", Subject: "first", Graph: "* "}})
+
+	got := rendered(commits.Render())
+
+	if !strings.Contains(got, "▸ * c1 first") {
+		t.Fatalf("commits view missing graph prefix:\n%s", got)
+	}
+}
+
+func TestPreviewRenderShouldVirtualizeRowsWithListView(t *testing.T) {
+	layout := state.NewLayout()
+	preview := NewPreview(layout)
+	preview.Set("Diff · a.go", HighlightDiff("+a\n+b\n+c\n", "a.go"), true)
+
+	list, ok := findPreviewList(preview.Render())
+	if !ok {
+		t.Fatal("preview should render rows with a ListView")
+	}
+	if list.Count != 3 || list.RowHeight != 1 {
+		t.Fatalf("count=%d rowHeight=%d, want 3 rows of height 1", list.Count, list.RowHeight)
+	}
+	if list.Offset != preview.state.ScrollPos {
+		t.Fatal("list should share the preview offset store")
+	}
+	if list.Style.HideAfter != scrollBarIdle || list.Style.ScrollBar != ranch.ScrollBarThin {
+		t.Fatalf("style = %+v, want thin auto-hide scrollbar", list.Style)
+	}
+}
+
+func findPreviewList(e ranch.Element) (ranch.ListView, bool) {
+	switch v := e.(type) {
+	case ranch.ListView:
+		return v, true
+	case ranch.Box:
+		for _, child := range v.Children {
+			if found, ok := findPreviewList(child); ok {
+				return found, true
+			}
+		}
+	}
+	return ranch.ListView{}, false
+}
+
 func TestPreviewSetShouldResetOrClampScroll(t *testing.T) {
-	preview := NewPreview(state.NewLayout(), nil, nil)
+	preview := NewPreview(state.NewLayout())
 	lines := HighlightDiff("+a\n+b\n+c\n", "a.go")
 
 	preview.Set("Diff · a.go", lines, true)
@@ -346,7 +395,7 @@ func TestPreviewShouldRewrapWhenLayoutWidthChanges(t *testing.T) {
 	layout := state.NewLayout()
 	layout.Width.Set(140)
 	layout.Height.Set(30)
-	preview := NewPreview(layout, nil, nil)
+	preview := NewPreview(layout)
 	lines := HighlightDiff("+aaaa bbbb cccc dddd eeee ffff\n", "a.go")
 	preview.Set("Diff · a.go", lines, true)
 
@@ -361,7 +410,7 @@ func TestPreviewShouldRewrapWhenLayoutWidthChanges(t *testing.T) {
 }
 
 func TestPreviewRenderShouldShowPlaceholderWhenEmpty(t *testing.T) {
-	preview := NewPreview(state.NewLayout(), nil, nil)
+	preview := NewPreview(state.NewLayout())
 
 	if got := rendered(preview.Render()); !strings.Contains(got, "no preview") {
 		t.Fatalf("preview missing placeholder:\n%s", got)
@@ -430,8 +479,29 @@ func TestMenuRenderShouldShowOptionsAndCursor(t *testing.T) {
 	}
 }
 
+func TestMenuKeysShouldMoveAndAcceptSelection(t *testing.T) {
+	menu := NewMenu()
+	menu.Set("Discard · a.go", []string{"one", "two"})
+
+	if !menu.OnKey(ranch.Key{Code: 'j'}) {
+		t.Fatal("menu should consume j")
+	}
+	if got := menu.Selected(); got != 1 {
+		t.Fatalf("selected = %d, want 1", got)
+	}
+	if !menu.OnKey(ranch.Key{Code: ranch.KeyEnter}) {
+		t.Fatal("menu should consume enter")
+	}
+	if !menu.OnKey(ranch.Key{Code: ranch.KeyEsc}) {
+		t.Fatal("menu should consume esc")
+	}
+	if menu.OnKey(ranch.Key{Code: 'c', Mods: ranch.ModCtrl}) {
+		t.Fatal("menu should let ctrl+c reach the engine quit")
+	}
+}
+
 func TestSidebarHeightsShouldFillGapWithFilesAndSnapBottomPanels(t *testing.T) {
-	files, branches, commits, spacer := SidebarHeights(28, 3, 1, 1)
+	files, branches, commits := SidebarHeights(28, 3, 1, 1)
 
 	if branches != 3 || commits != 3 {
 		t.Fatalf("small panels = %d/%d, want 3/3", branches, commits)
@@ -439,29 +509,26 @@ func TestSidebarHeightsShouldFillGapWithFilesAndSnapBottomPanels(t *testing.T) {
 	if files != 22 {
 		t.Fatalf("files height = %d, want remaining 22", files)
 	}
-	if spacer != 0 {
-		t.Fatalf("spacer = %d, want 0", spacer)
-	}
 	if files+branches+commits != 28 {
 		t.Fatalf("total = %d, want body 28", files+branches+commits)
 	}
 }
 
 func TestSidebarHeightsShouldKeepBottomPanelsVisibleWithTallFiles(t *testing.T) {
-	files, branches, commits, spacer := SidebarHeights(28, 40, 1, 1)
+	files, branches, commits := SidebarHeights(28, 40, 1, 1)
 
 	if files != 22 {
 		t.Fatalf("files height = %d, want remaining 22", files)
 	}
-	if branches != 3 || commits != 3 || spacer != 0 {
-		t.Fatalf("branches/commits/spacer = %d/%d/%d, want 3/3/0", branches, commits, spacer)
+	if branches != 3 || commits != 3 {
+		t.Fatalf("branches/commits = %d/%d, want 3/3", branches, commits)
 	}
 }
 
 func TestPanelShouldShrinkToContent(t *testing.T) {
 	layout := state.NewLayout()
 	layout.BranchesHeight.Set(3)
-	branches := NewBranches(layout, nil, nil)
+	branches := NewBranches(layout, nil)
 	branches.SetItems([]Branch{{Name: "main", Current: true}})
 
 	box, ok := findPanelBox(branches.Render())
@@ -490,7 +557,7 @@ func findPanelBox(e ranch.Element) (ranch.Box, bool) {
 }
 
 func TestPreviewSetImageShouldReplaceCodeLines(t *testing.T) {
-	preview := NewPreview(state.NewLayout(), nil, nil)
+	preview := NewPreview(state.NewLayout())
 	preview.Set("Diff · a.go", HighlightDiff("+code\n", "a.go"), true)
 
 	preview.SetImage("Diff · pic.png", "aGVsbG8=")
@@ -506,29 +573,214 @@ func TestPreviewSetImageShouldReplaceCodeLines(t *testing.T) {
 	}
 }
 
-func containsImage(e ranch.Element) bool {
+func TestFilesRenderShouldMergeTrackedAndUntrackedWithoutHeaders(t *testing.T) {
+	files := NewFiles(state.NewLayout(), nil)
+	files.SetChanges(sampleChanges())
+
+	got := rendered(files.Render())
+	if strings.Contains(got, "Staged") || strings.Contains(got, "Unstaged") || strings.Contains(got, "Untracked") {
+		t.Fatalf("merged list should not show section headers:\n%s", got)
+	}
+	for _, want := range []string{"▸ M a.go", "  M b.go", "  ?? new.txt"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("merged list missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestFilesRenderShouldDimUntrackedRows(t *testing.T) {
+	files := NewFiles(state.NewLayout(), nil)
+	files.SetChanges(sampleChanges())
+
+	tree := files.Render()
+	untracked, ok := rowStyleOf(tree, "?? new.txt")
+	if !ok || !untracked.Dim {
+		t.Fatalf("untracked style = %+v/%v, want dim", untracked, ok)
+	}
+	tracked, ok := rowStyleOf(tree, "M b.go")
+	if !ok || tracked.Dim || tracked.Color != ranch.ColorYellow {
+		t.Fatalf("tracked style = %+v/%v, want yellow non-dim", tracked, ok)
+	}
+
+	files.SelectVisible(2)
+	tree = files.Render()
+	selected, ok := rowStyleOf(tree, "▸ ?? new.txt")
+	if !ok || selected.Dim || !selected.Bold || selected.Color != ranch.ColorDefault {
+		t.Fatalf("selected untracked style = %+v/%v, want bold default non-dim", selected, ok)
+	}
+}
+
+func TestFilesMarkShouldTrackSelectedFileAndShowMarker(t *testing.T) {
+	files := NewFiles(state.NewLayout(), nil)
+	files.SetChanges(sampleChanges())
+
+	files.ToggleMark()
+
+	got := rendered(files.Render())
+	if strings.Contains(got, "●") {
+		t.Fatalf("marked row should not use a bullet marker:\n%s", got)
+	}
+	style, ok := rowStyleOf(files.Render(), "M a.go")
+	if !ok || style.Color != ranch.ColorDefault {
+		t.Fatalf("marked row style = %+v/%v, want terminal default color", style, ok)
+	}
+	if bg := rowBackgroundOf(files.Render(), "M a.go"); bg != ranch.ColorHex(markedBackground) {
+		t.Fatalf("marked row background = %v, want %q", bg, markedBackground)
+	}
+	other, ok := rowStyleOf(files.Render(), "M b.go")
+	if !ok || other.Color != ranch.ColorYellow {
+		t.Fatalf("unmarked row style = %+v/%v, want yellow", other, ok)
+	}
+	marked := files.MarkedChanges()
+	if len(marked) != 1 || marked[0].Path != "a.go" {
+		t.Fatalf("marked = %+v, want a.go", marked)
+	}
+}
+
+func rowBackgroundOf(e ranch.Element, text string) ranch.Color {
 	switch v := e.(type) {
-	case ranch.Image:
-		return true
+	case ranch.ScrollView:
+		return rowBackgroundOf(v.Child, text)
 	case ranch.Box:
 		for _, child := range v.Children {
-			if containsImage(child) {
-				return true
+			if t, ok := child.(ranch.Text); ok && strings.Contains(t.Child, text) {
+				return v.Style.Background
 			}
 		}
-	case ranch.ScrollView:
-		return containsImage(v.Child)
+		for _, child := range v.Children {
+			if bg := rowBackgroundOf(child, text); bg != ranch.ColorDefault {
+				return bg
+			}
+		}
 	}
-	return false
+	return ranch.ColorDefault
+}
+
+func TestFilesMarkShouldIgnoreFolderRows(t *testing.T) {
+	files := NewFiles(state.NewLayout(), nil)
+	files.SetChanges([]git.Change{{Path: "pkg/a.go", Code: '?', Staged: false}})
+
+	files.ToggleMark()
+
+	if files.HasMarks() {
+		t.Fatalf("marks = %v, want none for folder row", files.state.Marks.Get())
+	}
+}
+
+func TestFilesMarkRangeShouldMarkRowsBetweenCursorAndAnchor(t *testing.T) {
+	files := NewFiles(state.NewLayout(), nil)
+	files.SetChanges(sampleChanges())
+
+	files.ExtendMark(1)
+	files.ExtendMark(1)
+
+	marked := files.MarkedChanges()
+	if len(marked) != 3 || marked[0].Path != "a.go" || marked[2].Path != "new.txt" {
+		t.Fatalf("marked = %+v, want a.go through new.txt", marked)
+	}
+	tree := files.Render()
+	for _, text := range []string{"M a.go", "M b.go", "?? new.txt"} {
+		if bg := rowBackgroundOf(tree, text); bg != ranch.ColorHex(markedBackground) {
+			t.Fatalf("%q background = %v, want %q", text, bg, markedBackground)
+		}
+		style, ok := rowStyleOf(tree, text)
+		if !ok || style.Color != ranch.ColorDefault {
+			t.Fatalf("%q style = %+v/%v, want terminal default color", text, style, ok)
+		}
+	}
+}
+
+func TestFilesMarksShouldDropPathsThatLeftTheChangeList(t *testing.T) {
+	files := NewFiles(state.NewLayout(), nil)
+	files.SetChanges(sampleChanges())
+	files.ToggleMark()
+
+	files.SetChanges([]git.Change{{Path: "b.go", Code: 'M', Staged: false}})
+
+	if files.HasMarks() {
+		t.Fatalf("marks = %v, want empty after a.go disappeared", files.state.Marks.Get())
+	}
+}
+
+func TestFilesClearMarksShouldDropMarksAndAnchor(t *testing.T) {
+	files := NewFiles(state.NewLayout(), nil)
+	files.SetChanges(sampleChanges())
+	files.ToggleMark()
+	files.ExtendMark(1)
+
+	files.ClearMarks()
+
+	if files.HasMarks() || files.state.Anchor.Get() != -1 {
+		t.Fatalf("marks=%v anchor=%d, want empty and -1", files.state.Marks.Get(), files.state.Anchor.Get())
+	}
+}
+
+func TestPromptRenderShouldShowInitialValue(t *testing.T) {
+	prompt := NewPrompt("Branch", "main")
+
+	if got := rendered(prompt.Render()); !strings.Contains(got, "input:main") {
+		t.Fatalf("prompt missing %q:\n%s", "input:main", got)
+	}
+}
+
+func TestPromptOnKeyShouldConsumeTypingAndLetCtrlCThrough(t *testing.T) {
+	prompt := NewPrompt("Branch", "")
+
+	if !prompt.OnKey(ranch.Key{Code: 'q'}) {
+		t.Fatal("prompt should consume printable keys")
+	}
+	if prompt.OnKey(ranch.Key{Code: 'c', Mods: ranch.ModCtrl}) {
+		t.Fatal("prompt should let ctrl+c reach the engine quit")
+	}
+}
+
+func TestConfirmRenderShouldShowMessageAndHints(t *testing.T) {
+	confirm := NewConfirm("Delete", "Delete branch dev?")
+
+	got := rendered(confirm.Render())
+
+	for _, want := range []string{"Delete branch dev?", "y/enter confirm"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("confirm missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestConfirmOnKeyShouldConsumeAllPlainKeys(t *testing.T) {
+	confirm := NewConfirm("Delete", "sure?")
+
+	for _, code := range []ranch.KeyCode{'y', 'n', ranch.KeyEnter, 'x'} {
+		if !confirm.OnKey(ranch.Key{Code: code}) {
+			t.Fatalf("confirm should consume %q", code)
+		}
+	}
+	if confirm.OnKey(ranch.Key{Code: 'c', Mods: ranch.ModCtrl}) {
+		t.Fatal("confirm should let ctrl+c reach the engine quit")
+	}
 }
 
 func TestHelpModalShouldListShortcuts(t *testing.T) {
-	got := rendered(HelpModal())
+	got := rendered(HelpModal{}.Render())
 
 	for _, want := range []string{"resize sidebar", "stage or unstage", "press ? or esc to close"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("help modal missing %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestHelpModalKeysShouldConsumeAndClose(t *testing.T) {
+	modal := HelpModal{}
+	if !modal.OnKey(ranch.Key{Code: 'j'}) {
+		t.Fatal("help should consume unhandled keys")
+	}
+	for _, code := range []ranch.KeyCode{ranch.KeyEsc, '?', 'q', 'Q'} {
+		if !modal.OnKey(ranch.Key{Code: code}) {
+			t.Fatalf("help should consume %q", code)
+		}
+	}
+	if modal.OnKey(ranch.Key{Code: 'c', Mods: ranch.ModCtrl}) {
+		t.Fatal("help should let ctrl+c reach the engine quit")
 	}
 }
 
@@ -544,19 +796,4 @@ func findFirstScroll(e ranch.Element) (ranch.ScrollView, bool) {
 		return v, true
 	}
 	return ranch.ScrollView{}, false
-}
-
-func findResizable(e ranch.Element) (ranch.Box, bool) {
-	switch v := e.(type) {
-	case ranch.Box:
-		if v.OnResize != nil {
-			return v, true
-		}
-		for _, child := range v.Children {
-			if found, ok := findResizable(child); ok {
-				return found, true
-			}
-		}
-	}
-	return ranch.Box{}, false
 }

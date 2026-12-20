@@ -30,6 +30,6 @@ func BenchmarkFileRowCount(b *testing.B) {
 
 func BenchmarkSidebarHeights(b *testing.B) {
 	for b.Loop() {
-		_, _, _, _ = SidebarHeights(40, 64, 12, 30)
+		_, _, _ = SidebarHeights(40, 64, 12, 30)
 	}
 }

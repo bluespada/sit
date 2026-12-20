@@ -43,16 +43,17 @@ func TestNewLayoutShouldStartOnFilesAndDefaultWidth(t *testing.T) {
 	}
 }
 
-func TestSignalSetShouldUpdateGetAndBumpFieldVersion(t *testing.T) {
-	var s Signal[int]
-	s.Init(1)
+func TestNewLayoutShouldExposeIndependentStores(t *testing.T) {
+	a := NewLayout()
+	b := NewLayout()
 
-	s.Set(2)
+	a.Focus.Set(FocusCommits)
+	a.SidebarWidth.Set(50)
 
-	if got := s.Get(); got != 2 {
-		t.Fatalf("get = %d, want 2", got)
+	if got := b.Focus.Get(); got != FocusFiles {
+		t.Fatalf("second layout focus = %v, want files", got)
 	}
-	if got := s.Field().Version(); got != 1 {
-		t.Fatalf("version = %d, want 1", got)
+	if got := b.SidebarWidth.Get(); got != DefaultSidebarWidth {
+		t.Fatalf("second layout width = %d, want default", got)
 	}
 }

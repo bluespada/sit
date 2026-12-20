@@ -2,27 +2,40 @@ package app
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/bluespada/ranch"
+	"github.com/bluespada/ranch/pkg/rentest"
 	"github.com/bluespada/sit/internal/components"
+	"github.com/bluespada/sit/internal/review"
 	"github.com/bluespada/sit/internal/state"
 	"github.com/bluespada/sit/internal/util/git"
 )
 
 type fakeRepo struct {
-	status    git.Status
-	statusErr error
-	branches  []git.Branch
-	commits   []git.Commit
-	branchLog string
-	showOut   string
-	imageData string
-	longDiff  bool
-	actionErr error
-	calls     []string
+	status     git.Status
+	statusErr  error
+	branches   []git.Branch
+	commits    []git.Commit
+	branchLog  string
+	showOut    string
+	imageData  string
+	longDiff   bool
+	actionErr  error
+	calls      []string
+	stashes    []git.Stash
+	lastCommit string
+	patches    []string
+	reverses   []bool
+	conflicts  []string
+	reflog     []git.ReflogEntry
+	root       string
+	gitDir     string
+	diffText   string
 }
 
 func newFakeRepo() *fakeRepo {
@@ -68,6 +81,9 @@ func (f *fakeRepo) Diff(c git.Change) (string, error) {
 	f.record("diff " + c.Path)
 	if f.actionErr != nil {
 		return "", f.actionErr
+	}
+	if f.diffText != "" {
+		return f.diffText, nil
 	}
 	if f.longDiff {
 		var b strings.Builder
@@ -204,6 +220,59 @@ func (f *fakeRepo) DiscardUntracked(path string) error {
 	return nil
 }
 
+func (f *fakeRepo) LogGraph(limit int) ([]git.Commit, error) { return f.Log(limit) }
+
+func (f *fakeRepo) recordAction(call string) error {
+	f.record(call)
+	return f.actionErr
+}
+
+func (f *fakeRepo) CreateBranch(name string) error { return f.recordAction("create " + name) }
+func (f *fakeRepo) RenameBranch(old, name string) error {
+	return f.recordAction("rename " + old + " " + name)
+}
+func (f *fakeRepo) DeleteBranch(name string) error { return f.recordAction("delete " + name) }
+func (f *fakeRepo) Merge(name string) error        { return f.recordAction("merge " + name) }
+func (f *fakeRepo) Fetch() error                   { return f.recordAction("fetch") }
+func (f *fakeRepo) Pull() error                    { return f.recordAction("pull") }
+func (f *fakeRepo) Push() error                    { return f.recordAction("push") }
+func (f *fakeRepo) Root() string                   { return f.root }
+func (f *fakeRepo) GitDir() (string, error)        { return f.gitDir, f.actionErr }
+func (f *fakeRepo) Conflicts() ([]string, error)   { return f.conflicts, f.actionErr }
+func (f *fakeRepo) Reflog(limit int) ([]git.ReflogEntry, error) {
+	return f.reflog, f.actionErr
+}
+func (f *fakeRepo) ResetHard(hash string) error { return f.recordAction("resethard " + hash) }
+
+func (f *fakeRepo) StashList() ([]git.Stash, error) { return f.stashes, f.actionErr }
+
+func (f *fakeRepo) StashPush(message string) error {
+	if err := f.recordAction("stashpush " + message); err != nil {
+		return err
+	}
+	f.stashes = append(f.stashes, git.Stash{Ref: "stash@{0}", Message: "WIP: " + message})
+	return nil
+}
+
+func (f *fakeRepo) StashPop(ref string) error  { return f.recordAction("stashpop " + ref) }
+func (f *fakeRepo) StashDrop(ref string) error { return f.recordAction("stashdrop " + ref) }
+
+func (f *fakeRepo) LastCommitMessage() (string, error) {
+	if f.actionErr != nil {
+		return "", f.actionErr
+	}
+	return f.lastCommit, nil
+}
+
+func (f *fakeRepo) AmendCommit(message string) error { return f.recordAction("amend " + message) }
+
+func (f *fakeRepo) ApplyCached(patch string, reverse bool) error {
+	f.record("apply-cached")
+	f.patches = append(f.patches, patch)
+	f.reverses = append(f.reverses, reverse)
+	return f.actionErr
+}
+
 func mustNewApp(t *testing.T, repo Repo) *App {
 	t.Helper()
 	app, err := New(repo, "demo")
@@ -219,16 +288,9 @@ func press(t *testing.T, app *App, code ranch.KeyCode, mods ...ranch.Mods) {
 	for _, m := range mods {
 		held |= m
 	}
-	key := ranch.Key{Code: code, Mods: held}
-	for _, bind := range app.Keybinds() {
-		if bind.Matches(key) {
-			if bind.Handler != nil {
-				bind.Handler()
-			}
-			return
-		}
+	if !app.OnKey(ranch.Key{Code: code, Mods: held}) {
+		t.Fatalf("key %q mods %v was not handled", code, held)
 	}
-	t.Fatalf("no keybind for key %q mods %v", code, held)
 }
 
 func previewText(app *App) string {
@@ -775,38 +837,58 @@ func TestDiscardChoicesShouldOfferDeleteForUntrackedFile(t *testing.T) {
 	}
 }
 
-func TestMenuKeysShouldMoveAndAcceptSelection(t *testing.T) {
-	app := mustNewApp(t, newFakeRepo())
-	app.menu.Set("Discard · a.go", []string{"one", "two"})
-	app.menuOpen.Store(true)
-	picked := -1
-	app.menuPick = func(i int) { picked = i }
+func TestDiscardMenuShouldRunPickedOptionOnEnter(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
 
-	press(t, app, 'j')
-	press(t, app, ranch.KeyEnter)
+	h.Key('d')
+	h.Key('j')
+	h.Key(ranch.KeyEnter)
 
-	if picked != 1 {
-		t.Fatalf("picked = %d, want 1", picked)
+	if !repo.hasCall("discardall a.go") {
+		t.Fatalf("calls = %q, want discardall a.go from the second option", repo.calls)
 	}
-	if app.menuOpen.Load() {
-		t.Fatal("menu should close after accept")
+	if got := noticeOf(app); got.Error || got.Text != "discarded a.go" {
+		t.Fatalf("notice = %+v, want discarded a.go", got)
 	}
 }
 
-func TestMenuKeysShouldCancelWithoutRunning(t *testing.T) {
-	app := mustNewApp(t, newFakeRepo())
-	app.menu.Set("Discard · a.go", []string{"one"})
-	app.menuOpen.Store(true)
-	ran := false
-	app.menuPick = func(int) { ran = true }
+func TestDiscardMenuShouldCloseOnEscapeWithoutRunning(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
 
-	press(t, app, ranch.KeyEsc)
-
-	if ran {
-		t.Fatal("escape should not run the selection")
+	h.Key('d')
+	if !strings.Contains(h.Text(), "Discard staged changes") {
+		t.Fatalf("menu not shown:\n%s", h.Text())
 	}
-	if app.menuOpen.Load() {
-		t.Fatal("menu should close on escape")
+	h.Key('q')
+
+	if strings.Contains(h.Text(), "Discard staged changes") {
+		t.Fatalf("menu should close on q:\n%s", h.Text())
+	}
+	for _, call := range repo.calls {
+		if strings.HasPrefix(call, "discard") {
+			t.Fatalf("calls = %q, closing the menu should not run the selection", repo.calls)
+		}
+	}
+}
+
+func TestHelpModalShouldOpenAndCloseWithKeys(t *testing.T) {
+	app := mustNewApp(t, newFakeRepo())
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
+
+	h.Key('?')
+	if !strings.Contains(h.Text(), "Keybindings") {
+		t.Fatalf("help not shown:\n%s", h.Text())
+	}
+	h.Key('?')
+	if strings.Contains(h.Text(), "Keybindings") {
+		t.Fatalf("help should close on ?:\n%s", h.Text())
 	}
 }
 
@@ -877,6 +959,558 @@ func TestSingleImageFolderShouldPreviewImageElement(t *testing.T) {
 	}
 	if got := app.preview.Image(); got != "iVBORw0KGgo=" {
 		t.Fatalf("image = %q, want base64 payload", got)
+	}
+}
+
+func TestSidebarBorderDragShouldResizeSidebar(t *testing.T) {
+	app := mustNewApp(t, newFakeRepo())
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
+
+	edge := state.DefaultSidebarWidth - 1
+	h.Drag(rentest.Point{X: edge, Y: 10}, rentest.Point{X: edge + 10, Y: 10})
+
+	if got := widthOf(app); got != state.DefaultSidebarWidth+10 {
+		t.Fatalf("sidebar width = %d, want %d", got, state.DefaultSidebarWidth+10)
+	}
+}
+
+func TestSidebarShouldHaveNoDividerColumn(t *testing.T) {
+	app := mustNewApp(t, newFakeRepo())
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
+
+	row := strings.Split(h.Text(), "\n")[1]
+	runes := []rune(row)
+	if got := string(runes[state.DefaultSidebarWidth-1 : state.DefaultSidebarWidth+1]); got != "╮╭" {
+		t.Fatalf("columns at the sidebar edge = %q, want adjacent panel borders", got)
+	}
+}
+
+func TestAmendShouldPrefillLastMessageAndAmend(t *testing.T) {
+	repo := newFakeRepo()
+	repo.lastCommit = "old subject"
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
+
+	h.Key('A')
+	if !strings.Contains(h.Text(), "old subject") {
+		t.Fatalf("prompt not prefilled with last message:\n%s", h.Text())
+	}
+	h.Key(ranch.KeyEnter)
+
+	if !repo.hasCall("amend old subject") {
+		t.Fatalf("calls = %q, want amend old subject", repo.calls)
+	}
+}
+
+func TestMarkShouldStageAndUnstageMarkedFilesInOnePass(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+
+	press(t, app, 'x')
+	press(t, app, 'j')
+	press(t, app, 'x')
+	press(t, app, ranch.KeySpace)
+
+	if !repo.hasCall("unstage a.go") || !repo.hasCall("stage b.go") {
+		t.Fatalf("calls = %q, want unstage a.go and stage b.go", repo.calls)
+	}
+	if app.files.HasMarks() {
+		t.Fatal("marks should clear after the batch action")
+	}
+	if got := noticeOf(app).Text; got != "staged 1, unstaged 1 files" {
+		t.Fatalf("notice = %q, want staged 1, unstaged 1 files", got)
+	}
+}
+
+func TestMarkedDiscardMenuShouldDiscardMarkedChanges(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
+
+	h.Key('x')
+	h.Key('j')
+	h.Key('x')
+	h.Key('d')
+	h.Key(ranch.KeyEnter)
+
+	if !repo.hasCall("discardall a.go") || !repo.hasCall("discardworktree b.go") {
+		t.Fatalf("calls = %q, want discardall a.go and discardworktree b.go", repo.calls)
+	}
+}
+
+func TestEscapeShouldClearMarks(t *testing.T) {
+	app := mustNewApp(t, newFakeRepo())
+	press(t, app, 'x')
+
+	press(t, app, ranch.KeyEsc)
+
+	if app.files.HasMarks() {
+		t.Fatal("escape should clear marks")
+	}
+	if got := noticeOf(app).Text; got != "marks cleared" {
+		t.Fatalf("notice = %q, want marks cleared", got)
+	}
+}
+
+func TestEscapeShouldClearErrorNotice(t *testing.T) {
+	app := mustNewApp(t, newFakeRepo())
+	app.footer.SetNotice("boom", true)
+
+	press(t, app, ranch.KeyEsc)
+
+	if got := noticeOf(app); got.Text != "" || got.Error {
+		t.Fatalf("notice = %+v, want cleared", got)
+	}
+}
+
+func TestMarkedPreviewShouldCombineMarkedDiffs(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+
+	press(t, app, 'x')
+	press(t, app, 'j')
+	press(t, app, 'x')
+
+	if got := app.preview.Title(); got != "Marked · 2 files" {
+		t.Fatalf("title = %q, want Marked · 2 files", got)
+	}
+	text := previewText(app)
+	if !strings.Contains(text, "l1 a.go") || !strings.Contains(text, "l1 b.go") {
+		t.Fatalf("preview = %q, want both marked diffs", text)
+	}
+}
+
+func TestGitOpsShouldFetchPushAndPull(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+
+	press(t, app, 'f')
+	press(t, app, 'p')
+	press(t, app, 'p', ranch.ModShift)
+
+	for _, call := range []string{"fetch", "push", "pull"} {
+		if !repo.hasCall(call) {
+			t.Fatalf("calls = %q, want %s", repo.calls, call)
+		}
+	}
+	if got := noticeOf(app).Text; got != "pulled" {
+		t.Fatalf("notice = %q, want pulled", got)
+	}
+}
+
+func TestBranchMenuShouldCreateBranchFromPrompt(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
+
+	h.Key('b')
+	h.Key(ranch.KeyEnter)
+	h.Type("feat")
+	h.Key(ranch.KeyEnter)
+
+	if !repo.hasCall("create feat") {
+		t.Fatalf("calls = %q, want create feat", repo.calls)
+	}
+}
+
+func TestBranchMenuShouldDeleteSelectedBranchAfterConfirm(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
+
+	h.Key('2')
+	h.Key('j')
+	h.Key('b')
+	h.Key('j')
+	h.Key('j')
+	h.Key('j')
+	h.Key(ranch.KeyEnter)
+	h.Key('y')
+
+	if !repo.hasCall("delete dev") {
+		t.Fatalf("calls = %q, want delete dev", repo.calls)
+	}
+}
+
+func TestBranchMenuShouldMergeSelectedBranchAfterConfirm(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
+
+	h.Key('2')
+	h.Key('j')
+	h.Key('b')
+	h.Key('j')
+	h.Key('j')
+	h.Key(ranch.KeyEnter)
+	h.Key(ranch.KeyEnter)
+
+	if !repo.hasCall("merge dev") {
+		t.Fatalf("calls = %q, want merge dev", repo.calls)
+	}
+}
+
+func TestStashMenuShouldPushStashWithMessage(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
+
+	h.Key('s')
+	h.Key(ranch.KeyEnter)
+	h.Type("wip")
+	h.Key(ranch.KeyEnter)
+
+	if !repo.hasCall("stashpush wip") {
+		t.Fatalf("calls = %q, want stashpush wip", repo.calls)
+	}
+}
+
+func TestStashMenuShouldPopListedStash(t *testing.T) {
+	repo := newFakeRepo()
+	repo.stashes = []git.Stash{{Ref: "stash@{0}", Message: "WIP"}}
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
+
+	h.Key('s')
+	h.Key('j')
+	h.Key(ranch.KeyEnter)
+
+	if !repo.hasCall("stashpop stash@{0}") {
+		t.Fatalf("calls = %q, want stashpop stash@{0}", repo.calls)
+	}
+}
+
+const lineStageDiff = "diff --git a/a.go b/a.go\n" +
+	"@@ -1,2 +1,4 @@\n" +
+	" a\n" +
+	"+one\n" +
+	"+two\n" +
+	" b\n"
+
+func TestLineModeShouldStagePickedLine(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	app := mustNewApp(t, repo)
+
+	press(t, app, 'v')
+	press(t, app, 'j')
+	press(t, app, 'j')
+	press(t, app, 'j')
+	press(t, app, 'x')
+	press(t, app, ranch.KeySpace)
+
+	if len(repo.patches) != 1 {
+		t.Fatalf("patches = %d, want 1", len(repo.patches))
+	}
+	if !strings.Contains(repo.patches[0], "+one") || strings.Contains(repo.patches[0], "+two") {
+		t.Fatalf("patch =\n%s\nwant only +one", repo.patches[0])
+	}
+	if !repo.reverses[0] {
+		t.Fatal("staged diff should unstage with a reverse apply")
+	}
+}
+
+func TestLineModeShouldStageWholeHunkWithoutPicks(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	app := mustNewApp(t, repo)
+
+	press(t, app, 'v')
+	press(t, app, 'j')
+	press(t, app, 'j')
+	press(t, app, 'j')
+	press(t, app, ranch.KeySpace)
+
+	if len(repo.patches) != 1 {
+		t.Fatalf("patches = %d, want 1", len(repo.patches))
+	}
+	if !strings.Contains(repo.patches[0], "+one") || !strings.Contains(repo.patches[0], "+two") {
+		t.Fatalf("patch =\n%s\nwant the whole hunk", repo.patches[0])
+	}
+}
+
+func TestLineModeShouldExitOnEscape(t *testing.T) {
+	app := mustNewApp(t, newFakeRepo())
+
+	press(t, app, 'v')
+	press(t, app, ranch.KeyEsc)
+
+	if app.lineMode.Load() {
+		t.Fatal("escape should leave line mode")
+	}
+}
+
+func TestReviewModeShouldAddCommentAndSaveFile(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	repo.gitDir = t.TempDir()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
+
+	h.Key('R')
+	h.Key('j')
+	h.Key('j')
+	h.Key('j')
+	h.Key('c')
+	h.Type("fix this")
+	h.Key(ranch.KeyEnter)
+
+	if len(app.review.Comments) != 1 {
+		t.Fatalf("comments = %d, want 1", len(app.review.Comments))
+	}
+	c := app.review.Comments[0]
+	if c.Path != "a.go" || c.Side != 'R' || c.Line != 2 || c.End != 2 || c.Body != "fix this" {
+		t.Fatalf("comment = %+v, want a.go R line 2 body fix this", c)
+	}
+	data, err := os.ReadFile(filepath.Join(repo.gitDir, "review.sit"))
+	if err != nil {
+		t.Fatalf("read review.sit: %v", err)
+	}
+	parsed, err := review.Parse(string(data))
+	if err != nil {
+		t.Fatalf("Parse saved review: %v", err)
+	}
+	if len(parsed.Comments) != 1 || parsed.Comments[0].Body != "fix this" {
+		t.Fatalf("saved = %+v", parsed.Comments)
+	}
+}
+
+func TestReviewKeysShouldCycleSeverityStatusAndVerdict(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	app := mustNewApp(t, repo)
+	app.review.Add(review.Comment{Path: "a.go", Side: 'R', Line: 2, Severity: review.Minor, Status: review.Open, Body: "note"})
+
+	press(t, app, 'r', ranch.ModShift)
+	press(t, app, 'j')
+	press(t, app, 'j')
+	press(t, app, 'j')
+	press(t, app, 't')
+	press(t, app, 'r')
+	press(t, app, 'v', ranch.ModShift)
+
+	c := app.review.Comments[0]
+	if c.Severity != review.Nit || c.Status != review.Resolved {
+		t.Fatalf("comment = %+v, want nit resolved", c)
+	}
+	if app.review.Verdict != "comment" {
+		t.Fatalf("verdict = %q, want comment", app.review.Verdict)
+	}
+}
+
+func TestReviewBlockerShouldGateStageAndCommit(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	app.review.Add(review.Comment{Path: "a.go", Side: 'R', Line: 1, Severity: review.Blocker, Status: review.Open, Body: "stop"})
+
+	press(t, app, ranch.KeySpace)
+
+	if repo.hasCall("unstage a.go") {
+		t.Fatalf("calls = %q, stage should be blocked while a blocker is open", repo.calls)
+	}
+	if got := noticeOf(app); !got.Error || !strings.Contains(got.Text, "blocked") {
+		t.Fatalf("notice = %+v, want blocked", got)
+	}
+	press(t, app, 'c')
+	if app.footer.Editing() {
+		t.Fatal("commit input should not open while a blocker is open")
+	}
+}
+
+func TestReviewResolvedBlockerShouldUnblockStage(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	app.review.Add(review.Comment{Path: "a.go", Side: 'R', Line: 1, Severity: review.Blocker, Status: review.Resolved, Body: "done"})
+
+	press(t, app, ranch.KeySpace)
+
+	if !repo.hasCall("unstage a.go") {
+		t.Fatalf("calls = %q, want stage to proceed once the blocker is resolved", repo.calls)
+	}
+}
+
+func TestReviewCopyShouldWriteOsc52ToOut(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	app := mustNewApp(t, repo)
+	var out strings.Builder
+	app.SetOut(&out)
+	app.review.Add(review.Comment{ID: 1, Path: "a.go", Side: 'R', Line: 2, Severity: review.Blocker, Status: review.Open, Body: "note"})
+
+	press(t, app, 'r', ranch.ModShift)
+	press(t, app, 'y')
+
+	want := "\x1b]52;c;WyMxIGEuZ286MiBSXSByZXZpZXd7YmxvY2tlcjtvcGVuO25vdGV9\x07"
+	if out.String() != want {
+		t.Fatalf("out = %q, want %q", out.String(), want)
+	}
+}
+
+func TestReviewReloadShouldPickUpExternalEdits(t *testing.T) {
+	dir := t.TempDir()
+	repo := newFakeRepo()
+	repo.gitDir = dir
+	app := mustNewApp(t, repo)
+	external := &review.Review{Head: "abcdef1", Comments: []review.Comment{
+		{ID: 1, Path: "a.go", Side: 'R', Line: 2, Severity: review.Blocker, Status: review.Open, Body: "from agent"},
+	}}
+	if err := os.WriteFile(filepath.Join(dir, "review.sit"), []byte(external.Write()), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	app.reloadReview()
+
+	if len(app.review.Comments) != 1 || app.review.Comments[0].Body != "from agent" {
+		t.Fatalf("review = %+v, want reloaded comment", app.review.Comments)
+	}
+}
+
+func TestReviewExportShouldInlineCommentAfterAnchoredLine(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	app := mustNewApp(t, repo)
+	app.review.Add(review.Comment{ID: 1, Path: "a.go", Side: 'R', Line: 2, Severity: review.Blocker, Status: review.Open, Body: "fix"})
+
+	got := app.reviewExport()
+
+	if !strings.Contains(got, "+one\n    [#1 a.go:2 R] review{blocker;open;fix}\n") {
+		t.Fatalf("export =\n%s", got)
+	}
+}
+
+func TestUndoShouldConfirmAndResetToPreviousReflogEntry(t *testing.T) {
+	repo := newFakeRepo()
+	repo.reflog = []git.ReflogEntry{
+		{Hash: "new1111", Subject: "commit: thing"},
+		{Hash: "old0000", Subject: "commit: before"},
+	}
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
+
+	h.Key('u')
+	if !strings.Contains(h.Text(), "Reset to old0000") {
+		t.Fatalf("confirm not shown:\n%s", h.Text())
+	}
+	h.Key('y')
+
+	if !repo.hasCall("resethard old0000") {
+		t.Fatalf("calls = %q, want resethard old0000", repo.calls)
+	}
+}
+
+func TestUndoShouldRefuseWithoutPreviousEntry(t *testing.T) {
+	repo := newFakeRepo()
+	repo.reflog = []git.ReflogEntry{{Hash: "new1111", Subject: "only"}}
+	app := mustNewApp(t, repo)
+
+	press(t, app, 'u')
+
+	if got := noticeOf(app).Text; got != "nothing to undo" {
+		t.Fatalf("notice = %q, want nothing to undo", got)
+	}
+}
+
+func TestConflictResolverShouldWriteTheirsAndStage(t *testing.T) {
+	root := t.TempDir()
+	content := "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature\n"
+	if err := os.WriteFile(filepath.Join(root, "a.go"), []byte(content), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	repo := newFakeRepo()
+	repo.root = root
+	repo.conflicts = []string{"a.go"}
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
+
+	h.Key('m')
+	if !strings.Contains(h.Text(), "Resolve") {
+		t.Fatalf("resolver not shown:\n%s", h.Text())
+	}
+	h.Key('t')
+
+	data, err := os.ReadFile(filepath.Join(root, "a.go"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if string(data) != "theirs\n" {
+		t.Fatalf("resolved = %q, want theirs", string(data))
+	}
+	if !repo.hasCall("stage a.go") {
+		t.Fatalf("calls = %q, want stage a.go", repo.calls)
+	}
+}
+
+func TestConflictsWithoutMarkersShouldNotice(t *testing.T) {
+	repo := newFakeRepo()
+	repo.root = t.TempDir()
+	repo.conflicts = nil
+	app := mustNewApp(t, repo)
+
+	press(t, app, 'm')
+
+	if got := noticeOf(app).Text; got != "no conflicts" {
+		t.Fatalf("notice = %q, want no conflicts", got)
+	}
+}
+
+func TestCommitFilterShouldFilterCommitsBySubstring(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
+
+	h.Key('/')
+	h.Type("second")
+	h.Key(ranch.KeyEnter)
+
+	items := app.commits.Items()
+	if len(items) != 1 || items[0].Hash != "c2" {
+		t.Fatalf("commits = %+v, want only c2", items)
+	}
+}
+
+func TestFilterCommitsShouldMatchHashAndSubjectCaseInsensitively(t *testing.T) {
+	commits := []components.Commit{
+		{Hash: "abc1234", Subject: "Fix parser"},
+		{Hash: "def5678", Subject: "add tests"},
+	}
+
+	got := filterCommits(commits, "PARSER")
+	byHash := filterCommits(commits, "def5")
+
+	if len(got) != 1 || got[0].Hash != "def5678" && got[0].Hash != "abc1234" {
+		t.Fatalf("filter = %+v", got)
+	}
+	if len(byHash) != 1 || byHash[0].Hash != "def5678" {
+		t.Fatalf("by hash = %+v, want def5678", byHash)
+	}
+}
+
+func TestConfigShouldOverrideKeybindings(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "sit.json"), []byte(`{"keys":{"stage":"enter"}}`), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	app := mustNewApp(t, newFakeRepo())
+	app.keys = buildKeymap(map[string]string{"stage": "enter"})
+
+	if got := app.keys[keySig(ranch.Key{Code: ranch.KeyEnter})]; got != "stage" {
+		t.Fatalf("enter = %q, want stage", got)
+	}
+	if got, ok := app.keys[keySig(ranch.Key{Code: ranch.KeySpace})]; ok && got == "stage" {
+		t.Fatal("space should no longer map to stage after override")
 	}
 }
 

@@ -5,34 +5,8 @@ import (
 	"testing"
 
 	"github.com/bluespada/ranch"
-	"github.com/bluespada/ranch/pkg/element"
 	textstyle "github.com/bluespada/ranch/pkg/style"
 )
-
-type testCell struct {
-	r  rune
-	st ranch.Style
-}
-
-type testFrame struct {
-	width, height int
-	cells         map[[2]int]testCell
-}
-
-func newTestFrame(width, height int) *testFrame {
-	return &testFrame{width: width, height: height, cells: map[[2]int]testCell{}}
-}
-
-func (f *testFrame) Set(x, y int, r rune, st textstyle.Style) {
-	if x < 0 || y < 0 || x >= f.width || y >= f.height {
-		return
-	}
-	f.cells[[2]int{x, y}] = testCell{r: r, st: st}
-}
-
-func (f *testFrame) Size() element.Size {
-	return element.Size{Width: f.width, Height: f.height}
-}
 
 func lineText(line DiffLine) string {
 	var b strings.Builder
@@ -182,52 +156,154 @@ func TestHighlightDiffShouldDetectLexerFromMultiFileCommitDiff(t *testing.T) {
 	}
 }
 
-func TestHighlightedMeasureShouldReportWidestLineAndCount(t *testing.T) {
-	h := Highlighted{Lines: HighlightDiff("+ab\n+abcd\n", "a.go")}
+func TestHighlightDiffShouldReuseCachedResultForSameInput(t *testing.T) {
+	first := HighlightDiff("diff --git a/a.go b/a.go\n@@ -1 +1 @@\n+x\n", "a.go")
+	second := HighlightDiff("diff --git a/a.go b/a.go\n@@ -1 +1 @@\n+x\n", "a.go")
 
-	got := h.Measure(ranch.Constraints{})
-
-	if got.Height != 2 || got.Width != 5 {
-		t.Fatalf("measure = %+v, want width 5 height 2", got)
+	if len(first) == 0 || len(second) != len(first) {
+		t.Fatalf("len first=%d second=%d", len(first), len(second))
+	}
+	if &first[0] != &second[0] {
+		t.Fatal("same input was highlighted twice")
 	}
 }
 
-func TestHighlightedMeasureShouldRespectMaxWidth(t *testing.T) {
-	h := Highlighted{Lines: HighlightDiff("+abcdef\n", "a.go")}
+func TestHighlightDiffCacheShouldStayBounded(t *testing.T) {
+	for i := 0; i < highlightCacheLimit+4; i++ {
+		HighlightDiff("diff --git a/a.go b/a.go\n@@ -1 +1 @@\n+line"+strings.Repeat("x", i)+"\n", "a.go")
+	}
 
-	got := h.Measure(ranch.Constraints{MaxWidth: 3})
-
-	if got.Width != 3 {
-		t.Fatalf("width = %d, want 3", got.Width)
+	highlightCache.Lock()
+	got := len(highlightCache.entries)
+	highlightCache.Unlock()
+	if got > highlightCacheLimit {
+		t.Fatalf("cache entries = %d, want at most %d", got, highlightCacheLimit)
 	}
 }
 
-func TestHighlightedPaintShouldWriteSpansWithLineBackground(t *testing.T) {
-	frame := newTestFrame(6, 1)
-	painter := element.NewPainter(frame, ranch.Rect{X: 0, Y: 0, Width: 6, Height: 1})
+func TestHighlightDiffShouldLabelLinesWithPathSideAndNumbers(t *testing.T) {
+	text := "diff --git a/x.go b/x.go\n" +
+		"@@ -3,2 +3,3 @@ func main\n" +
+		" context\n" +
+		"-old\n" +
+		"+new\n"
 
-	Highlighted{Lines: HighlightDiff("+ab\n", "a.go")}.Paint(painter)
+	lines := HighlightDiff(text, "x.go")
 
-	first := frame.cells[[2]int{0, 0}]
-	second := frame.cells[[2]int{1, 0}]
-	if first.r != '+' || second.r != 'a' {
-		t.Fatalf("cells = %q,%q, want +,a", first.r, second.r)
+	if len(lines) != 5 {
+		t.Fatalf("lines = %d, want 5", len(lines))
 	}
-	if first.st.Bg != ranch.ColorHex(addedBg) || second.st.Bg != ranch.ColorHex(addedBg) {
-		t.Fatalf("backgrounds = %v,%v, want added tint", first.st.Bg, second.st.Bg)
+	if lines[0].Path != "x.go" || lines[0].Kind != linePlain {
+		t.Fatalf("header = %+v, want x.go plain", lines[0])
+	}
+	if lines[1].Kind != lineHunk || lines[1].Old != 3 || lines[1].New != 3 {
+		t.Fatalf("hunk = %+v, want hunk starting 3/3", lines[1])
+	}
+	if lines[2].Kind != lineCtx || lines[2].Old != 3 || lines[2].New != 3 || lines[2].Side() != 'R' {
+		t.Fatalf("context = %+v, want ctx 3/3 R", lines[2])
+	}
+	if lines[3].Kind != lineDel || lines[3].Old != 4 || lines[3].New != 0 || lines[3].Side() != 'L' {
+		t.Fatalf("del = %+v, want del old 4 L", lines[3])
+	}
+	if lines[4].Kind != lineAdd || lines[4].New != 4 || lines[4].Old != 0 || lines[4].Side() != 'R' {
+		t.Fatalf("add = %+v, want add new 4 R", lines[4])
+	}
+	if lines[4].Src != 4 {
+		t.Fatalf("src = %d, want 4", lines[4].Src)
 	}
 }
 
-func TestHighlightedPaintShouldClipToPainterWidth(t *testing.T) {
-	frame := newTestFrame(2, 1)
-	painter := element.NewPainter(frame, ranch.Rect{X: 0, Y: 0, Width: 2, Height: 1})
+func TestHighlightDiffShouldTrackHunksAndFilesSeparately(t *testing.T) {
+	text := "diff --git a/a.go b/a.go\n" +
+		"@@ -1 +1 @@\n" +
+		"-a\n" +
+		"+b\n" +
+		"@@ -10 +10 @@\n" +
+		"-c\n" +
+		"+d\n" +
+		"diff --git a/e.go b/e.go\n" +
+		"@@ -1 +1 @@\n" +
+		"-e\n" +
+		"+f\n"
 
-	Highlighted{Lines: HighlightDiff("+abcd\n", "a.go")}.Paint(painter)
+	lines := HighlightDiff(text, "")
 
-	if _, ok := frame.cells[[2]int{2, 0}]; ok {
-		t.Fatal("painted past the painter width")
+	if lines[4].Kind != lineHunk || lines[4].Hunk != 2 || lines[4].Old != 10 || lines[4].New != 10 {
+		t.Fatalf("second hunk = %+v, want a.go hunk 2 old/new 10", lines[4])
 	}
-	if frame.cells[[2]int{1, 0}].r != 'a' {
-		t.Fatalf("cell 1 = %q, want a", frame.cells[[2]int{1, 0}].r)
+	if lines[5].Kind != lineDel || lines[5].Old != 10 {
+		t.Fatalf("second hunk del = %+v, want old 10", lines[5])
+	}
+	if lines[6].Kind != lineAdd || lines[6].New != 10 {
+		t.Fatalf("second hunk add = %+v, want new 10", lines[6])
+	}
+	if lines[10].Path != "e.go" || lines[10].Hunk != 1 || lines[10].New != 1 {
+		t.Fatalf("second file = %+v, want e.go hunk 1 new 1", lines[10])
+	}
+}
+
+func TestHighlightDiffShouldCarryMetadataThroughWrapping(t *testing.T) {
+	lines := HighlightDiff("diff --git a/a.go b/a.go\n@@ -1 +1 @@\n+hello world\n", "a.go")
+	line := lines[2]
+	line.Src = 7
+
+	rows := WrapLines([]DiffLine{line}, 4)
+
+	if len(rows) < 2 {
+		t.Fatalf("rows = %d, want wrapped continuation", len(rows))
+	}
+	for i, row := range rows {
+		if row.Src != 7 || row.Kind != lineAdd || row.Path != "a.go" || row.New != 1 {
+			t.Fatalf("row %d = %+v, want inherited metadata", i, row)
+		}
+	}
+}
+
+func TestDiffRowsShouldStyleSpansWithLineBackground(t *testing.T) {
+	rows := diffRows(HighlightDiff("+ab\n", "a.go"), 6, -1, nil, nil)
+
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rows))
+	}
+	spans, ok := rows[0].(ranch.Spans)
+	if !ok {
+		t.Fatalf("row type = %T, want ranch.Spans", rows[0])
+	}
+	if len(spans.Lines) != 1 {
+		t.Fatalf("lines = %d, want 1", len(spans.Lines))
+	}
+	var text strings.Builder
+	for _, span := range spans.Lines[0] {
+		text.WriteString(span.Text)
+		if span.Style.Background == ranch.ColorDefault {
+			t.Fatalf("span %q has no line background", span.Text)
+		}
+	}
+	if text.String() != "+ab   " {
+		t.Fatalf("row text = %q, want %q", text.String(), "+ab   ")
+	}
+}
+
+func TestDiffRowsShouldKeepStylesWithoutBackground(t *testing.T) {
+	rows := diffRows(HighlightDiff("@@ -1 +1 @@\n", "a.go"), 40, -1, nil, nil)
+
+	spans, ok := rows[0].(ranch.Spans)
+	if !ok {
+		t.Fatalf("row type = %T, want ranch.Spans", rows[0])
+	}
+	if len(spans.Lines[0]) != 1 || spans.Lines[0][0].Text != "@@ -1 +1 @@" {
+		t.Fatalf("spans = %+v, want hunk header", spans.Lines[0])
+	}
+	if got := spans.Lines[0][0].Style.Color; got != ranch.ColorHex(hunkColor) {
+		t.Fatalf("hunk color = %v, want %v", got, ranch.ColorHex(hunkColor))
+	}
+}
+
+func TestDiffRowsShouldNotPadPlainLines(t *testing.T) {
+	rows := diffRows(HighlightDiff("@@ -1 +1 @@\n", "a.go"), 40, -1, nil, nil)
+
+	spans := rows[0].(ranch.Spans)
+	if len(spans.Lines[0]) != 1 {
+		t.Fatalf("spans = %+v, want only the header span", spans.Lines[0])
 	}
 }

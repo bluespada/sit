@@ -7,7 +7,7 @@ import (
 	"github.com/bluespada/sit/internal/state"
 )
 
-const (
+var (
 	footerBackground = "#181B28"
 	hintColor        = "#6B7280"
 )
@@ -18,9 +18,9 @@ type Notice struct {
 }
 
 type FooterState struct {
-	Editing state.Signal[bool]
-	Draft   state.Signal[string]
-	Notice  state.Signal[Notice]
+	Editing *ranch.Store[bool]
+	Draft   *ranch.Store[string]
+	Notice  *ranch.Store[Notice]
 }
 
 type Footer struct {
@@ -28,25 +28,20 @@ type Footer struct {
 	layout        *state.Layout
 	onDraftChange func(string)
 	onToggleHelp  func()
-	scope         *ranch.Scope
 }
 
 func NewFooter(layout *state.Layout, onDraftChange func(string), onToggleHelp func()) *Footer {
-	f := &Footer{layout: layout, onDraftChange: onDraftChange, onToggleHelp: onToggleHelp}
-	f.state.Editing.Init(false)
-	f.state.Draft.Init("")
-	f.state.Notice.Init(Notice{})
-	f.scope = ranch.NewScope(f.Render)
-	return f
+	return &Footer{
+		layout:        layout,
+		onDraftChange: onDraftChange,
+		onToggleHelp:  onToggleHelp,
+		state: FooterState{
+			Editing: ranch.NewStore(false),
+			Draft:   ranch.NewStore(""),
+			Notice:  ranch.NewStore(Notice{}),
+		},
+	}
 }
-
-func (f *Footer) Bind(set *ranch.StateSet) {
-	set.Use(f.state.Editing.Field())
-	set.Use(f.state.Draft.Field())
-	set.Use(f.state.Notice.Field())
-}
-
-func (f *Footer) Scope() ranch.Element { return f.scope }
 
 func (f *Footer) Editing() bool { return f.state.Editing.Get() }
 
@@ -70,11 +65,11 @@ func (f *Footer) Notice() Notice { return f.state.Notice.Get() }
 func (f *Footer) ClearNotice() { f.state.Notice.Set(Notice{}) }
 
 func (f *Footer) Render() ranch.Element {
-	editing := ranch.UseField(f.state.Editing.Field())
-	draft := ranch.UseField(f.state.Draft.Field())
-	notice := ranch.UseField(f.state.Notice.Field())
-	focus := ranch.UseField(f.layout.Focus.Field())
-	width := ranch.UseField(f.layout.Width.Field())
+	editing := f.state.Editing.Use()
+	draft := f.state.Draft.Use()
+	notice := f.state.Notice.Use()
+	focus := f.layout.Focus.Use()
+	width := f.layout.Width.Use()
 	var inner ranch.Element
 	if editing {
 		inner = commitInput(draft, f.onDraftChange)
@@ -86,7 +81,7 @@ func (f *Footer) Render() ranch.Element {
 			Flex:       ranch.StyleFlexCol,
 			Width:      width,
 			Height:     footerHeight,
-			Padding:    ranch.StylePadding{Left: 1, Right: 1},
+			Padding:    ranch.Padding{Left: 1, Right: 1},
 			Background: ranch.ColorHex(footerBackground),
 		},
 		Children: []ranch.Element{inner},
@@ -152,10 +147,8 @@ func noticeRow(notice Notice, width int, focus state.Focus, onToggleHelp func())
 		},
 		Children: []ranch.Element{
 			ranch.Text{
-				Style:    leftStyle,
-				Child:    text,
-				Overflow: ranch.TextOverflowClip,
-				MaxLine:  1,
+				Style: oneLine(leftStyle),
+				Child: text,
 			},
 			ranch.Text{Child: strings.Repeat(" ", spare)},
 			ranch.Text{

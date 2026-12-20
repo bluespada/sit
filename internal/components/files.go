@@ -2,6 +2,7 @@ package components
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -10,22 +11,24 @@ import (
 	"github.com/bluespada/sit/internal/util/git"
 )
 
-const selectedBackground = "#2A2D3A"
+var (
+	selectedBackground = "#2A2D3A"
+	markedBackground   = "#2E5A44"
+)
 
 type FilesState struct {
-	Changes   state.Signal[[]git.Change]
-	Cursor    state.Signal[int]
-	ScrollPos state.Signal[int]
-	Collapsed state.Signal[map[string]bool]
+	Changes   *ranch.Store[[]git.Change]
+	Cursor    *ranch.Store[int]
+	ScrollPos *ranch.Store[int]
+	Collapsed *ranch.Store[map[string]bool]
+	Marks     *ranch.Store[map[string]bool]
+	Anchor    *ranch.Store[int]
 }
 
 type Files struct {
-	state     FilesState
-	layout    *state.Layout
-	scrollBar *scrollBar
-	onSelect  func()
-	onResize  func(delta int)
-	scope     *ranch.Scope
+	state    FilesState
+	layout   *state.Layout
+	onSelect func()
 }
 
 type FileSelection struct {
@@ -34,31 +37,26 @@ type FileSelection struct {
 	Change git.Change
 }
 
-func NewFiles(layout *state.Layout, onSelect func(), onResize func(int)) *Files {
-	f := &Files{layout: layout, onSelect: onSelect, onResize: onResize, scrollBar: newScrollBar()}
-	f.state.Changes.Init(nil)
-	f.state.Cursor.Init(0)
-	f.state.ScrollPos.Init(0)
-	f.state.Collapsed.Init(map[string]bool{})
-	f.scope = ranch.NewScope(f.Render)
-	return f
+func NewFiles(layout *state.Layout, onSelect func()) *Files {
+	return &Files{
+		layout:   layout,
+		onSelect: onSelect,
+		state: FilesState{
+			Changes:   ranch.NewStore[[]git.Change](nil),
+			Cursor:    ranch.NewStore(0),
+			ScrollPos: ranch.NewStore(0),
+			Collapsed: ranch.NewStore(map[string]bool{}),
+			Marks:     ranch.NewStore(map[string]bool{}),
+			Anchor:    ranch.NewStore(-1),
+		},
+	}
 }
-
-func (f *Files) Bind(set *ranch.StateSet) {
-	set.Use(f.state.Changes.Field())
-	set.Use(f.state.Cursor.Field())
-	set.Use(f.state.ScrollPos.Field())
-	set.Use(f.state.Collapsed.Field())
-	f.scrollBar.bind(set)
-}
-
-func (f *Files) Scope() ranch.Element { return f.scope }
 
 func (f *Files) Changes() []git.Change { return f.state.Changes.Get() }
 
-func (f *Files) ChangesField() *ranch.Field[[]git.Change] { return f.state.Changes.Field() }
+func (f *Files) ChangesStore() *ranch.Store[[]git.Change] { return f.state.Changes }
 
-func (f *Files) CollapsedField() *ranch.Field[map[string]bool] { return f.state.Collapsed.Field() }
+func (f *Files) CollapsedStore() *ranch.Store[map[string]bool] { return f.state.Collapsed }
 
 func (f *Files) Cursor() int { return f.state.Cursor.Get() }
 
@@ -69,18 +67,14 @@ func (f *Files) rows() []fileRow {
 func (f *Files) Selection() (FileSelection, bool) {
 	rows := f.rows()
 	cursor := f.Cursor()
-	sel := 0
 	for _, row := range rows {
-		if row.kind == rowHeader {
-			continue
-		}
-		if sel == cursor {
+		if cursor == 0 {
 			if row.kind == rowDir {
 				return FileSelection{Dir: true, Path: row.path}, true
 			}
 			return FileSelection{Path: row.path, Change: row.change}, true
 		}
-		sel++
+		cursor--
 	}
 	return FileSelection{}, false
 }
@@ -109,14 +103,100 @@ func (f *Files) SetChanges(changes []git.Change) {
 	}
 	f.state.Changes.Set(ordered)
 	f.clampCursor()
+	f.pruneMarks()
+}
+
+func (f *Files) pruneMarks() {
+	current := f.state.Marks.Get()
+	if len(current) == 0 {
+		return
+	}
+	present := make(map[string]bool, len(f.Changes()))
+	for _, c := range f.Changes() {
+		present[c.Path] = true
+	}
+	next := make(map[string]bool, len(current))
+	for path := range current {
+		if present[path] {
+			next[path] = true
+		}
+	}
+	if len(next) != len(current) {
+		f.state.Marks.Set(next)
+	}
+}
+
+func (f *Files) MarkedChanges() []git.Change {
+	marks := f.state.Marks.Get()
+	if len(marks) == 0 {
+		return nil
+	}
+	out := make([]git.Change, 0, len(marks))
+	for _, c := range f.Changes() {
+		if marks[c.Path] {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (f *Files) HasMarks() bool { return len(f.state.Marks.Get()) > 0 }
+
+func (f *Files) ClearMarks() {
+	if len(f.state.Marks.Get()) > 0 {
+		f.state.Marks.Set(map[string]bool{})
+	}
+	f.state.Anchor.Set(-1)
+}
+
+func (f *Files) ToggleMark() {
+	selection, ok := f.Selection()
+	if !ok || selection.Dir {
+		return
+	}
+	next := maps.Clone(f.state.Marks.Get())
+	if next == nil {
+		next = map[string]bool{}
+	}
+	if next[selection.Path] {
+		delete(next, selection.Path)
+	} else {
+		next[selection.Path] = true
+	}
+	f.state.Marks.Set(next)
+	f.state.Anchor.Set(-1)
+}
+
+func (f *Files) ExtendMark(delta int) {
 	rows := f.rows()
-	f.state.ScrollPos.Set(clamp(f.state.ScrollPos.Get(), 0, max(len(rows)-f.innerHeight(), 0)))
+	if len(rows) == 0 {
+		return
+	}
+	anchor := f.state.Anchor.Get()
+	cursor := f.Cursor()
+	if anchor < 0 || anchor >= len(rows) {
+		anchor = cursor
+		f.state.Anchor.Set(anchor)
+	}
+	next := clamp(cursor+delta, 0, len(rows)-1)
+	f.state.Cursor.Set(next)
+	lo, hi := min(anchor, next), max(anchor, next)
+	marks := maps.Clone(f.state.Marks.Get())
+	if marks == nil {
+		marks = map[string]bool{}
+	}
+	for i := lo; i <= hi; i++ {
+		if rows[i].kind == rowFile {
+			marks[rows[i].path] = true
+		}
+	}
+	f.state.Marks.Set(marks)
+	f.centerCursor()
 }
 
 func (f *Files) clampCursor() {
 	rows := f.rows()
-	n := selectableCount(rows)
-	f.state.Cursor.Set(clamp(f.Cursor(), 0, max(n-1, 0)))
+	f.state.Cursor.Set(clamp(f.Cursor(), 0, max(len(rows)-1, 0)))
 }
 
 func OrderChanges(changes []git.Change) []git.Change {
@@ -135,28 +215,27 @@ func OrderChanges(changes []git.Change) []git.Change {
 	return ordered
 }
 
-func (f *Files) Select(index int) {
-	f.SelectVisible(index)
-}
-
 func (f *Files) SelectVisible(index int) {
-	n := selectableCount(f.rows())
+	n := len(f.rows())
 	f.state.Cursor.Set(clamp(index, 0, max(n-1, 0)))
+	f.state.Anchor.Set(-1)
 }
 
 func (f *Files) Move(delta int) {
-	n := selectableCount(f.rows())
+	n := len(f.rows())
 	f.state.Cursor.Set(clamp(f.Cursor()+delta, 0, max(n-1, 0)))
+	f.state.Anchor.Set(-1)
 	f.centerCursor()
 }
 
 func (f *Files) Jump(top bool) {
-	n := selectableCount(f.rows())
+	n := len(f.rows())
 	if top {
 		f.state.Cursor.Set(0)
 	} else {
 		f.state.Cursor.Set(max(n-1, 0))
 	}
+	f.state.Anchor.Set(-1)
 	f.centerCursor()
 }
 
@@ -173,8 +252,6 @@ func (f *Files) ToggleCollapsed(path string) {
 	}
 	f.state.Collapsed.Set(next)
 	f.clampCursor()
-	rows := f.rows()
-	f.state.ScrollPos.Set(clamp(f.state.ScrollPos.Get(), 0, max(len(rows)-f.innerHeight(), 0)))
 }
 
 func (f *Files) Activate() bool {
@@ -189,152 +266,95 @@ func (f *Files) Activate() bool {
 
 func (f *Files) innerHeight() int { return max(f.layout.FilesHeight.Get()-2, 1) }
 
-func (f *Files) maxScroll(rows int) int {
-	return max(rows-f.innerHeight(), 0)
-}
-
 func (f *Files) centerCursor() {
 	rows := f.rows()
-	cursorRow := displayRow(rows, f.Cursor())
+	cursorRow := clamp(f.Cursor(), 0, max(len(rows)-1, 0))
 	inner := f.innerHeight()
 	scroll := clamp(cursorRow-inner/2, 0, max(len(rows)-inner, 0))
 	f.state.ScrollPos.Set(scroll)
-	f.scrollBar.touch()
-}
-
-func (f *Files) Scroll(delta int) {
-	maxOffset := f.maxScroll(len(f.rows()))
-	f.state.ScrollPos.Set(clamp(f.state.ScrollPos.Get()+delta, 0, maxOffset))
-	f.scrollBar.touch()
-}
-
-func (f *Files) ScrollTo(fraction float64) {
-	f.state.ScrollPos.Set(scrollToFraction(fraction, f.maxScroll(len(f.rows()))))
-	f.scrollBar.touch()
 }
 
 func (f *Files) Render() ranch.Element {
-	changes := ranch.UseField(f.state.Changes.Field())
-	cursor := ranch.UseField(f.state.Cursor.Field())
-	scroll := ranch.UseField(f.state.ScrollPos.Field())
-	collapsed := ranch.UseField(f.state.Collapsed.Field())
-	focus := ranch.UseField(f.layout.Focus.Field())
-	height := ranch.UseField(f.layout.FilesHeight.Field())
+	changes := f.state.Changes.Use()
+	cursor := f.state.Cursor.Use()
+	collapsed := f.state.Collapsed.Use()
+	marks := f.state.Marks.Use()
+	focus := f.layout.Focus.Use()
+	height := f.layout.FilesHeight.Use()
 	rows := buildFileRows(changes, collapsed)
-	inner := max(height-2, 1)
-	offset := clamp(scroll, 0, max(len(rows)-inner, 0))
-	hide := !ranch.UseField(f.scrollBar.visible.Field())
-	return panel(state.FocusFiles, focus, focus == state.FocusFiles, fileRowElements(rows, cursor, focus == state.FocusFiles, f, collapsed), offset, inner, height, hide, f.Scroll, f.ScrollTo, f.onResize)
+	return ranch.Box{
+		Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol},
+		Children: []ranch.Element{panel(state.FocusFiles, focus == state.FocusFiles, fileRowElements(rows, cursor, focus == state.FocusFiles, f, collapsed, marks), height, f.state.ScrollPos)},
+	}
 }
 
 type fileRowKind int
 
 const (
-	rowHeader fileRowKind = iota
-	rowDir
+	rowDir fileRowKind = iota
 	rowFile
 )
 
 type fileRow struct {
-	kind    fileRowKind
-	section int
-	depth   int
-	name    string
-	path    string
-	change  git.Change
+	kind   fileRowKind
+	depth  int
+	name   string
+	path   string
+	change git.Change
 }
 
 func buildFileRows(changes []git.Change, collapsed map[string]bool) []fileRow {
-	rows := make([]fileRow, 0, len(changes)+3)
-	for _, section := range []int{sectionStaged, sectionUnstaged, sectionUntracked} {
-		var indices []int
-		for i, c := range changes {
-			if sectionOf(c) == section {
-				indices = append(indices, i)
+	rows := make([]fileRow, 0, len(changes)+2)
+	indices := make([]int, 0, len(changes))
+	nested := false
+	for i, c := range changes {
+		indices = append(indices, i)
+		if strings.Contains(c.Path, "/") {
+			nested = true
+		}
+	}
+	if len(indices) == 0 {
+		return rows
+	}
+	if nested {
+		rows = append(rows, fileRow{kind: rowDir, depth: 0, name: "/", path: ""})
+	}
+	var walk func(nodes []*treeNode, depth int, prefix string)
+	walk = func(nodes []*treeNode, depth int, prefix string) {
+		for _, n := range nodes {
+			path := n.name
+			if prefix != "" {
+				path = prefix + "/" + n.name
 			}
-		}
-		if len(indices) == 0 {
-			continue
-		}
-		rows = append(rows, fileRow{kind: rowHeader, section: section})
-		nested := false
-		for _, i := range indices {
-			if strings.Contains(changes[i].Path, "/") {
-				nested = true
-				break
-			}
-		}
-		if nested {
-			rows = append(rows, fileRow{kind: rowDir, depth: 0, name: "/", path: ""})
-		}
-		var walk func(nodes []*treeNode, depth int, prefix string)
-		walk = func(nodes []*treeNode, depth int, prefix string) {
-			for _, n := range nodes {
-				path := n.name
-				if prefix != "" {
-					path = prefix + "/" + n.name
+			if n.dir {
+				rows = append(rows, fileRow{kind: rowDir, depth: depth, name: n.name, path: path})
+				if !collapsed[path] {
+					walk(n.children, depth+1, path)
 				}
-				if n.dir {
-					rows = append(rows, fileRow{kind: rowDir, depth: depth, name: n.name, path: path})
-					if !collapsed[path] {
-						walk(n.children, depth+1, path)
-					}
-					continue
-				}
-				rows = append(rows, fileRow{kind: rowFile, depth: depth, name: n.name, path: path, change: n.change})
+				continue
 			}
+			rows = append(rows, fileRow{kind: rowFile, depth: depth, name: n.name, path: path, change: n.change})
 		}
-		depth := 0
-		if nested {
-			depth = 1
-		}
-		if !nested || !collapsed[""] {
-			walk(buildPathTree(changes, indices), depth, "")
-		}
+	}
+	depth := 0
+	if nested {
+		depth = 1
+	}
+	if !nested || !collapsed[""] {
+		walk(buildPathTree(changes, indices), depth, "")
 	}
 	return rows
 }
 
-func selectableCount(rows []fileRow) int {
-	n := 0
-	for _, row := range rows {
-		if row.kind != rowHeader {
-			n++
-		}
-	}
-	return n
-}
-
-func displayRow(rows []fileRow, cursor int) int {
-	sel := 0
-	for i, row := range rows {
-		if row.kind == rowHeader {
-			continue
-		}
-		if sel == cursor {
-			return i
-		}
-		sel++
-	}
-	return 0
-}
-
-func fileRowElements(rows []fileRow, cursor int, focused bool, f *Files, collapsed map[string]bool) []ranch.Element {
+func fileRowElements(rows []fileRow, cursor int, focused bool, f *Files, collapsed map[string]bool, marks map[string]bool) []ranch.Element {
 	out := make([]ranch.Element, 0, len(rows))
-	sel := 0
-	for _, row := range rows {
-		switch row.kind {
-		case rowHeader:
-			out = append(out, sectionHeader(row.section))
+	for i, row := range rows {
+		selected := focused && cursor == i
+		if row.kind == rowDir {
+			out = append(out, dirRow(row, selected, i, collapsed[row.path], f))
 			continue
-		case rowDir:
-			selected := focused && cursor == sel
-			out = append(out, dirRow(row, selected, sel, collapsed[row.path], f))
-		default:
-			selected := focused && cursor == sel
-			out = append(out, changeRowFor(row, selected, sel, f))
 		}
-		sel++
+		out = append(out, changeRowFor(row, selected, i, marks[row.path], f))
 	}
 	return out
 }
@@ -367,22 +387,32 @@ func dirRow(row fileRow, selected bool, sel int, isCollapsed bool, f *Files) ran
 			}
 		},
 		Children: []ranch.Element{
-			ranch.Text{Style: style, Child: label, Overflow: ranch.TextOverflowClip},
+			ranch.Text{Style: clipped(style), Child: label},
 		},
 	}
 }
 
-func changeRowFor(row fileRow, selected bool, sel int, f *Files) ranch.Element {
+func changeRowFor(row fileRow, selected bool, sel int, marked bool, f *Files) ranch.Element {
 	marker := "  "
 	if selected {
 		marker = "▸ "
 	}
 	label := fmt.Sprintf("%s%s%s %s", indent(row.depth), marker, codeText(row.change.Code), row.name)
-	style := ranch.TextStyle{Color: codeColor(row.change)}
+	style := changeStyle(row.change)
 	boxStyle := ranch.BoxStyle{Flex: ranch.StyleFlexRow}
+	if marked {
+		boxStyle.Background = ranch.ColorHex(markedBackground)
+		style = ranch.TextStyle{Color: ranch.ColorDefault}
+	}
 	if selected {
-		boxStyle.Background = ranch.ColorHex(selectedBackground)
+		if !marked {
+			boxStyle.Background = ranch.ColorHex(selectedBackground)
+		}
 		style.Bold = true
+		if style.Dim {
+			style.Dim = false
+			style.Color = ranch.ColorDefault
+		}
 	}
 	return ranch.Box{
 		Style: boxStyle,
@@ -393,22 +423,12 @@ func changeRowFor(row fileRow, selected bool, sel int, f *Files) ranch.Element {
 			}
 		},
 		Children: []ranch.Element{
-			ranch.Text{Style: style, Child: label, Overflow: ranch.TextOverflowClip},
+			ranch.Text{Style: clipped(style), Child: label},
 		},
 	}
 }
 
-func panel(
-	focus state.Focus,
-	active state.Focus,
-	focused bool,
-	rows []ranch.Element,
-	offset, inner, height int,
-	hideScrollBar bool,
-	onScroll func(delta int),
-	onScrollTo func(fraction float64),
-	onResize func(delta int),
-) ranch.Element {
+func panel(focus state.Focus, focused bool, rows []ranch.Element, height int, offset *ranch.Store[int]) ranch.Element {
 	border := ranch.BorderOutline{BorderLabel: focus.Title(), Variant: ranch.BorderVariantRounded}
 	color := ranch.ColorBrightBlack
 	if focused {
@@ -420,22 +440,14 @@ func panel(
 			Border: border,
 			Color:  color,
 		},
-		Resize: ranch.ResizeRight,
-		OnResize: func(delta ranch.Size) {
-			if onResize != nil {
-				onResize(delta.Width)
-			}
-		},
 		Children: []ranch.Element{
 			ranch.ScrollView{
 				Style: ranch.ScrollStyle{
-					Height:    inner,
+					Height:    max(height-2, 1),
 					ScrollBar: ranch.ScrollBarThin,
+					HideAfter: scrollBarIdle,
 				},
-				Offset:        offset,
-				HideScrollBar: hideScrollBar,
-				OnScroll:      onScroll,
-				OnScrollTo:    onScrollTo,
+				Offset: offset,
 				Child: ranch.Box{
 					Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol},
 					Children: rows,
@@ -484,12 +496,17 @@ func FileRowCount(changes []git.Change, collapsed map[string]bool) int {
 	return len(buildFileRows(changes, collapsed))
 }
 
+func changeStyle(c git.Change) ranch.TextStyle {
+	if c.Code == '?' {
+		return ranch.TextStyle{Dim: true, Color: ranch.ColorBrightBlack}
+	}
+	return ranch.TextStyle{Color: codeColor(c)}
+}
+
 func codeColor(c git.Change) ranch.Color {
 	switch {
 	case c.Staged:
 		return ranch.ColorGreen
-	case c.Code == '?':
-		return ranch.ColorBrightBlack
 	case c.Code == 'D':
 		return ranch.ColorRed
 	default:

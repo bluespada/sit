@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -56,6 +57,10 @@ func addTree(fsw *fsnotify.Watcher, root string) error {
 	})
 }
 
+func ignoreEvent(name string) bool {
+	return strings.HasSuffix(filepath.Base(name), ".lock")
+}
+
 func (w *Watcher) loop(onChange func()) {
 	defer close(w.done)
 	var timer *time.Timer
@@ -79,6 +84,9 @@ func (w *Watcher) loop(onChange func()) {
 		case ev, ok := <-w.fsw.Events:
 			if !ok {
 				return
+			}
+			if ignoreEvent(ev.Name) {
+				continue
 			}
 			if ev.Has(fsnotify.Create) {
 				if info, err := os.Stat(ev.Name); err == nil && info.IsDir() {

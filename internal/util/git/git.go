@@ -44,6 +44,17 @@ type Branch struct {
 type Commit struct {
 	Hash    string
 	Subject string
+	Graph   string
+}
+
+type Stash struct {
+	Ref     string
+	Message string
+}
+
+type ReflogEntry struct {
+	Hash    string
+	Subject string
 }
 
 func CheckAvailable() error {
@@ -56,8 +67,9 @@ func CheckAvailable() error {
 type runFunc func(dir string, args ...string) (string, error)
 
 type Runner struct {
-	root string
-	run  func(args ...string) (string, error)
+	root     string
+	run      func(args ...string) (string, error)
+	runInput func(input string, args ...string) (string, error)
 }
 
 func (r *Runner) Root() string { return r.root }
@@ -86,14 +98,32 @@ func open(dir string, run runFunc) (*Runner, error) {
 	if root == "" {
 		return nil, errors.New("git rev-parse returned no repository root")
 	}
-	return &Runner{root: root, run: func(args ...string) (string, error) {
-		return run(root, args...)
-	}}, nil
+	return &Runner{
+		root: root,
+		run: func(args ...string) (string, error) {
+			return run(root, args...)
+		},
+		runInput: func(input string, args ...string) (string, error) {
+			return runGitInput(root, input, args...)
+		},
+	}, nil
 }
 
 func runGit(dir string, args ...string) (string, error) {
+	return runGitInput(dir, "", args...)
+}
+
+func gitEnv() []string {
+	return append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+}
+
+func runGitInput(dir, input string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
+	cmd.Env = gitEnv()
+	if input != "" {
+		cmd.Stdin = strings.NewReader(input)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -252,6 +282,133 @@ func (r *Runner) Checkout(name string) error {
 	return err
 }
 
+func (r *Runner) CreateBranch(name string) error {
+	_, err := r.run("switch", "-c", name)
+	return err
+}
+
+func (r *Runner) RenameBranch(old, name string) error {
+	_, err := r.run("branch", "-m", old, name)
+	return err
+}
+
+func (r *Runner) DeleteBranch(name string) error {
+	_, err := r.run("branch", "-D", name)
+	return err
+}
+
+func (r *Runner) Merge(name string) error {
+	_, err := r.run("merge", "--no-edit", name)
+	return err
+}
+
+func (r *Runner) Fetch() error {
+	_, err := r.run("fetch")
+	return err
+}
+
+func (r *Runner) Pull() error {
+	_, err := r.run("pull")
+	return err
+}
+
+func (r *Runner) Push() error {
+	_, err := r.run("push")
+	return err
+}
+
+func (r *Runner) StashList() ([]Stash, error) {
+	out, err := r.run("stash", "list", "--format=%gd%x00%gs")
+	if err != nil {
+		return nil, err
+	}
+	return parseStashes(out), nil
+}
+
+func (r *Runner) StashPush(message string) error {
+	args := []string{"stash", "push"}
+	if message != "" {
+		args = append(args, "-m", message)
+	}
+	_, err := r.run(args...)
+	return err
+}
+
+func (r *Runner) StashPop(ref string) error {
+	_, err := r.run("stash", "pop", ref)
+	return err
+}
+
+func (r *Runner) StashDrop(ref string) error {
+	_, err := r.run("stash", "drop", ref)
+	return err
+}
+
+func (r *Runner) LastCommitMessage() (string, error) {
+	out, err := r.run("log", "-1", "--format=%B")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
+func (r *Runner) AmendCommit(message string) error {
+	_, err := r.run("commit", "--amend", "-m", message)
+	return err
+}
+
+func (r *Runner) ApplyCached(patch string, reverse bool) error {
+	args := []string{"apply", "--cached", "--whitespace=nowarn"}
+	if reverse {
+		args = append(args, "--reverse")
+	}
+	args = append(args, "-")
+	if r.runInput != nil {
+		_, err := r.runInput(patch, args...)
+		return err
+	}
+	_, err := runGitInput(r.root, patch, args...)
+	return err
+}
+
+func (r *Runner) Conflicts() ([]string, error) {
+	out, err := r.run("diff", "--name-only", "--diff-filter=U", "-z")
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, part := range strings.Split(out, "\x00") {
+		if part != "" {
+			paths = append(paths, part)
+		}
+	}
+	return paths, nil
+}
+
+func (r *Runner) Reflog(limit int) ([]ReflogEntry, error) {
+	out, err := r.run("reflog", "-n", strconv.Itoa(limit), "--format=%h%x00%gs")
+	if err != nil {
+		return nil, err
+	}
+	return parseReflog(out), nil
+}
+
+func (r *Runner) ResetHard(hash string) error {
+	_, err := r.run("reset", "--hard", hash)
+	return err
+}
+
+func (r *Runner) LogGraph(limit int) ([]Commit, error) {
+	out, err := r.run("log", "--graph", "--format=%h%x00%s%x00%D", "-n", strconv.Itoa(limit))
+	if err != nil {
+		if _, headErr := r.run("rev-parse", "--verify", "--quiet", "HEAD"); headErr != nil {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return parseGraphLog(out), nil
+}
+
 func parseStatus(out string) Status {
 	var st Status
 	tokens := strings.Split(out, "\x00")
@@ -350,6 +507,54 @@ func parseLog(out string) []Commit {
 		}
 		hash, subject, _ := strings.Cut(line, "\x00")
 		commits = append(commits, Commit{Hash: hash, Subject: subject})
+	}
+	return commits
+}
+
+func parseStashes(out string) []Stash {
+	var stashes []Stash
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			continue
+		}
+		ref, message, ok := strings.Cut(line, "\x00")
+		if !ok {
+			continue
+		}
+		stashes = append(stashes, Stash{Ref: ref, Message: message})
+	}
+	return stashes
+}
+
+func parseReflog(out string) []ReflogEntry {
+	var entries []ReflogEntry
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			continue
+		}
+		hash, subject, _ := strings.Cut(line, "\x00")
+		entries = append(entries, ReflogEntry{Hash: hash, Subject: subject})
+	}
+	return entries
+}
+
+func parseGraphLog(out string) []Commit {
+	var commits []Commit
+	for _, line := range strings.Split(out, "\n") {
+		start := strings.IndexAny(line, "0123456789abcdef")
+		if start < 0 {
+			continue
+		}
+		graph := line[:start]
+		parts := strings.SplitN(line[start:], "\x00", 3)
+		if len(parts) < 2 {
+			continue
+		}
+		subject := parts[1]
+		if len(parts) == 3 && parts[2] != "" {
+			subject = subject + " (" + parts[2] + ")"
+		}
+		commits = append(commits, Commit{Hash: parts[0], Subject: subject, Graph: graph})
 	}
 	return commits
 }

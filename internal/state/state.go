@@ -1,40 +1,6 @@
 package state
 
-import (
-	"sync"
-
-	"github.com/bluespada/ranch"
-)
-
-type Signal[T any] struct {
-	mu    sync.RWMutex
-	value T
-	field ranch.Field[T]
-}
-
-func (s *Signal[T]) Init(value T) {
-	s.mu.Lock()
-	s.value = value
-	s.mu.Unlock()
-	s.field.Init(value)
-}
-
-func (s *Signal[T]) Get() T {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.value
-}
-
-func (s *Signal[T]) Set(value T) {
-	s.mu.Lock()
-	s.value = value
-	s.field.Set(value)
-	s.mu.Unlock()
-}
-
-func (s *Signal[T]) Field() *ranch.Field[T] { return &s.field }
-
-func (s *Signal[T]) BindWake(wake func()) { s.field.BindWake(wake) }
+import "github.com/bluespada/ranch"
 
 const (
 	DefaultSidebarWidth = 36
@@ -77,52 +43,24 @@ func (f Focus) Title() string {
 }
 
 type Layout struct {
-	Focus          Signal[Focus]
-	SidebarWidth   Signal[int]
-	FilesHeight    Signal[int]
-	BranchesHeight Signal[int]
-	CommitsHeight  Signal[int]
-	Width          Signal[int]
-	Height         Signal[int]
+	Focus          *ranch.Store[Focus]
+	SidebarWidth   *ranch.Store[int]
+	FilesHeight    *ranch.Store[int]
+	BranchesHeight *ranch.Store[int]
+	CommitsHeight  *ranch.Store[int]
+	Width          *ranch.Store[int]
+	Height         *ranch.Store[int]
 }
 
 func NewLayout() *Layout {
-	l := &Layout{}
-	l.Focus.Init(FocusFiles)
-	l.SidebarWidth.Init(DefaultSidebarWidth)
-	l.FilesHeight.Init(8)
-	l.BranchesHeight.Init(8)
-	l.CommitsHeight.Init(8)
-	l.Width.Init(100)
-	l.Height.Init(30)
-	return l
-}
-
-func (l *Layout) PanelHeight(focus Focus) int {
-	switch focus {
-	case FocusBranches:
-		return l.BranchesHeight.Get()
-	case FocusCommits:
-		return l.CommitsHeight.Get()
-	default:
-		return l.FilesHeight.Get()
-	}
-}
-
-func (l *Layout) setPanelHeight(focus Focus, height int) {
-	switch focus {
-	case FocusBranches:
-		if l.BranchesHeight.Get() != height {
-			l.BranchesHeight.Set(height)
-		}
-	case FocusCommits:
-		if l.CommitsHeight.Get() != height {
-			l.CommitsHeight.Set(height)
-		}
-	default:
-		if l.FilesHeight.Get() != height {
-			l.FilesHeight.Set(height)
-		}
+	return &Layout{
+		Focus:          ranch.NewStore(FocusFiles),
+		SidebarWidth:   ranch.NewStore(DefaultSidebarWidth),
+		FilesHeight:    ranch.NewStore(8),
+		BranchesHeight: ranch.NewStore(8),
+		CommitsHeight:  ranch.NewStore(8),
+		Width:          ranch.NewStore(100),
+		Height:         ranch.NewStore(30),
 	}
 }
 

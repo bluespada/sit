@@ -53,13 +53,13 @@ func TestWrapLinesMutantShouldKeepStylePerSpan(t *testing.T) {
 }
 
 func TestSidebarHeightsMutantShouldAlwaysMatchBodyHeight(t *testing.T) {
-	files, branches, commits, spacer := SidebarHeights(28, 50, 50, 50)
-	if files+branches+commits+spacer != 28 || files != 12 || branches != 8 || commits != 8 {
-		t.Fatalf("tall rows = %d/%d/%d/%d, want 12/8/8/0", files, branches, commits, spacer)
+	files, branches, commits := SidebarHeights(28, 50, 50, 50)
+	if files+branches+commits != 28 || files != 12 || branches != 8 || commits != 8 {
+		t.Fatalf("tall rows = %d/%d/%d, want 12/8/8", files, branches, commits)
 	}
 
-	files, branches, commits, spacer = SidebarHeights(28, 0, 0, 0)
-	if files+branches+commits+spacer != 28 || files != 22 || branches != 3 || commits != 3 {
-		t.Fatalf("empty rows = %d/%d/%d/%d, want 22/3/3/0", files, branches, commits, spacer)
+	files, branches, commits = SidebarHeights(28, 0, 0, 0)
+	if files+branches+commits != 28 || files != 22 || branches != 3 || commits != 3 {
+		t.Fatalf("empty rows = %d/%d/%d, want 22/3/3", files, branches, commits)
 	}
 }

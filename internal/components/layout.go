@@ -1,41 +1,30 @@
 package components
 
 import (
-	"math"
 	"strings"
+	"time"
 
 	"github.com/bluespada/ranch"
 	"github.com/bluespada/sit/internal/state"
-	"github.com/bluespada/sit/internal/util/git"
 )
 
 const (
 	headerHeight    = 1
 	footerHeight    = 1
 	minPreviewWidth = 20
-	minSidebarWidth = state.MinSidebarWidth
+	scrollBarIdle   = 800 * time.Millisecond
 )
 
 func bodyHeight(height int) int { return max(height-headerHeight-footerHeight, 3) }
 
 func panelHeight(height int) int { return max((bodyHeight(height)-2)/3, 3) }
 
-func panelInner(height int) int { return max(panelHeight(height)-2, 1) }
-
-func panelHeightFor(height, rows int) int {
-	return clamp(rows+2, 3, panelHeight(height))
-}
-
-func panelInnerFor(height, rows int) int {
-	return max(panelHeightFor(height, rows)-2, 1)
-}
-
-func SidebarHeights(bodyHeight, fileRows, branchRows, commitRows int) (files, branches, commits, spacer int) {
+func SidebarHeights(bodyHeight, fileRows, branchRows, commitRows int) (files, branches, commits int) {
 	share := panelHeight(bodyHeight + 2)
 	branches = clamp(branchRows+2, 3, share)
 	commits = clamp(commitRows+2, 3, share)
 	files = max(bodyHeight-branches-commits, 3)
-	return files, branches, commits, 0
+	return files, branches, commits
 }
 
 func clamp(v, lo, hi int) int {
@@ -48,42 +37,28 @@ func clamp(v, lo, hi int) int {
 	return v
 }
 
-func scrollToFraction(fraction float64, maxOffset int) int {
-	return clamp(int(math.Round(fraction*float64(maxOffset))), 0, maxOffset)
+func SidebarMaxWidth(width int) int { return max(width-minPreviewWidth, 10) }
+
+func SidebarWidth(width, preferred int) int {
+	sidebar := clamp(preferred, state.MinSidebarWidth, state.MaxSidebarWidth)
+	if limit := SidebarMaxWidth(width); sidebar > limit {
+		sidebar = limit
+	}
+	return sidebar
 }
 
-func sectionHeader(section int) ranch.Element {
-	title := "Changes"
-	switch section {
-	case sectionStaged:
-		title = "Staged"
-	case sectionUnstaged:
-		title = "Unstaged"
-	case sectionUntracked:
-		title = "Untracked"
-	}
-	return ranch.Text{
-		Style:    ranch.TextStyle{Bold: true, Color: ranch.ColorBrightBlack},
-		Child:    "── " + title + " ",
-		Overflow: ranch.TextOverflowClip,
-	}
+func clipped(style ranch.TextStyle) ranch.TextStyle {
+	style.Wrap.Overflow = ranch.TextOverflowClip
+	return style
 }
 
-const (
-	sectionStaged = iota
-	sectionUnstaged
-	sectionUntracked
-)
+func isModalEscape(key ranch.Key) bool {
+	return key.Code == ranch.KeyEsc && (key.Mods == 0 || key.Mods == ranch.ModAlt)
+}
 
-func sectionOf(c git.Change) int {
-	switch {
-	case c.Staged:
-		return sectionStaged
-	case c.Code == '?':
-		return sectionUntracked
-	default:
-		return sectionUnstaged
-	}
+func oneLine(style ranch.TextStyle) ranch.TextStyle {
+	style.Wrap = ranch.WrapStyle{Overflow: ranch.TextOverflowClip, MaxLine: 1}
+	return style
 }
 
 func codeText(code byte) string {
@@ -122,9 +97,8 @@ func listRow(index, cursor int, focused bool, text string, current bool, onSelec
 		},
 		Children: []ranch.Element{
 			ranch.Text{
-				Style:    style,
-				Child:    label,
-				Overflow: ranch.TextOverflowClip,
+				Style: clipped(style),
+				Child: label,
 			},
 		},
 	}

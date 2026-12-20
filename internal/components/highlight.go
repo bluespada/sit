@@ -1,18 +1,20 @@
 package components
 
 import (
+	"crypto/sha256"
 	"strings"
+	"sync"
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/alecthomas/chroma/v2/styles"
 	"github.com/bluespada/ranch"
-	"github.com/bluespada/ranch/pkg/element"
 	textstyle "github.com/bluespada/ranch/pkg/style"
 )
 
-const (
-	chromaTheme  = "catppuccin-mocha"
+const chromaTheme = "catppuccin-mocha"
+
+var (
 	defaultFg    = "#CDD6F4"
 	headerDim    = "#6C7086"
 	hunkColor    = "#89B4FA"
@@ -21,11 +23,52 @@ const (
 	removedColor = "#F38BA8"
 	addedBg      = "#1F3A2D"
 	removedBg    = "#3A2126"
+	cursorBg     = "#3B4261"
+	pickedBg     = "#2E5A44"
+)
+
+type LineKind uint8
+
+const (
+	linePlain LineKind = iota
+	lineHunk
+	lineAdd
+	lineDel
+	lineCtx
+)
+
+const (
+	LinePlain = linePlain
+	LineHunk  = lineHunk
+	LineAdd   = lineAdd
+	LineDel   = lineDel
+	LineCtx   = lineCtx
 )
 
 type DiffLine struct {
 	Spans []Span
 	Bg    ranch.Color
+	Path  string
+	Kind  LineKind
+	Old   int
+	New   int
+	Hunk  int
+	Src   int
+}
+
+func (d DiffLine) Text() string {
+	var b strings.Builder
+	for _, span := range d.Spans {
+		b.WriteString(span.Text)
+	}
+	return b.String()
+}
+
+func (d DiffLine) Side() byte {
+	if d.Kind == lineDel {
+		return 'L'
+	}
+	return 'R'
 }
 
 type Span struct {
@@ -33,62 +76,98 @@ type Span struct {
 	Style ranch.Style
 }
 
-type Highlighted struct {
-	Lines []DiffLine
+func diffRows(lines []DiffLine, width, cursor int, picked, marks map[int]bool) []ranch.Element {
+	rows := make([]ranch.Element, len(lines))
+	for i, line := range lines {
+		rows[i] = diffRow(line, width, cursor, picked, marks)
+	}
+	return rows
 }
 
-func (h Highlighted) Measure(c ranch.Constraints) ranch.Size {
-	width := 0
-	for _, line := range h.Lines {
-		w := 0
-		for _, span := range line.Spans {
-			w += ranch.StringWidth(span.Text)
-		}
-		if w > width {
-			width = w
-		}
+func diffRow(line DiffLine, width, cursor int, picked, marks map[int]bool) ranch.Element {
+	bg := line.Bg
+	if picked[line.Src] {
+		bg = ranch.ColorHex(pickedBg)
 	}
-	height := len(h.Lines)
-	if c.MaxWidth > 0 && width > c.MaxWidth {
-		width = c.MaxWidth
+	if cursor >= 0 && line.Src == cursor {
+		bg = ranch.ColorHex(cursorBg)
 	}
-	if c.MaxHeight > 0 && height > c.MaxHeight {
-		height = c.MaxHeight
+	spans := make([]ranch.Span, 0, len(line.Spans)+1)
+	used := 0
+	if marks[line.Src] {
+		spans = append(spans, ranch.Span{Text: "● ", Style: ranch.TextStyle{Color: ranch.ColorHex(hashColor)}})
+		used += 2
 	}
-	return ranch.Size{Width: width, Height: height}
+	for _, span := range line.Spans {
+		spans = append(spans, ranch.Span{Text: span.Text, Style: spanTextStyle(span.Style, bg)})
+		used += ranch.StringWidth(span.Text)
+	}
+	if bg != 0 && used < width {
+		spans = append(spans, ranch.Span{
+			Text:  strings.Repeat(" ", width-used),
+			Style: ranch.TextStyle{Background: bg},
+		})
+	}
+	return ranch.Spans{
+		Lines: [][]ranch.Span{spans},
+		Style: ranch.TextStyle{Color: ranch.ColorHex(defaultFg)},
+	}
 }
 
-func (h Highlighted) Paint(p *ranch.Painter) {
-	size := p.Size()
-	for y, line := range h.Lines {
-		if y >= size.Height {
-			return
-		}
-		if line.Bg != 0 {
-			p.Fill(ranch.Rect{X: 0, Y: y, Width: size.Width, Height: 1}, ' ', ranch.Style{Bg: line.Bg})
-		}
-		x := 0
-		for _, span := range line.Spans {
-			if x >= size.Width {
-				break
-			}
-			st := span.Style
-			if st.Bg == 0 {
-				st.Bg = line.Bg
-			}
-			if st.Fg == 0 {
-				st.Fg = ranch.ColorHex(defaultFg)
-			}
-			p.Text(x, y, span.Text, st)
-			x += ranch.StringWidth(span.Text)
-		}
+func spanTextStyle(span ranch.Style, bg ranch.Color) ranch.TextStyle {
+	out := ranch.TextStyle{Color: span.Fg, Background: span.Bg}
+	if out.Color == ranch.ColorDefault {
+		out.Color = ranch.ColorHex(defaultFg)
 	}
+	if out.Background == ranch.ColorDefault {
+		out.Background = bg
+	}
+	if span.Attrs&textstyle.Bold != 0 {
+		out.Bold = true
+	}
+	if span.Attrs&textstyle.Italic != 0 {
+		out.Italic = true
+	}
+	if span.Attrs&textstyle.Underline != 0 {
+		out.Underline = true
+	}
+	return out
+}
+
+const highlightCacheLimit = 8
+
+var highlightCache = struct {
+	sync.Mutex
+	entries map[[32]byte][]DiffLine
+	order   [][32]byte
+}{
+	entries: map[[32]byte][]DiffLine{},
 }
 
 func HighlightDiff(text, filename string) []DiffLine {
 	if text == "" {
 		return nil
 	}
+	key := sha256.Sum256([]byte(filename + "\x00" + text))
+	highlightCache.Lock()
+	if cached, ok := highlightCache.entries[key]; ok {
+		highlightCache.Unlock()
+		return cached
+	}
+	highlightCache.Unlock()
+	lines := highlightDiff(text, filename)
+	highlightCache.Lock()
+	if len(highlightCache.order) >= highlightCacheLimit {
+		delete(highlightCache.entries, highlightCache.order[0])
+		highlightCache.order = highlightCache.order[1:]
+	}
+	highlightCache.entries[key] = lines
+	highlightCache.order = append(highlightCache.order, key)
+	highlightCache.Unlock()
+	return lines
+}
+
+func highlightDiff(text, filename string) []DiffLine {
 	text = strings.ReplaceAll(text, "\t", "    ")
 	text = strings.TrimSuffix(text, "\n")
 	fixed := lexerFor(filename)
@@ -96,19 +175,104 @@ func HighlightDiff(text, filename string) []DiffLine {
 	raw := strings.Split(text, "\n")
 	lines := make([]DiffLine, 0, len(raw))
 	lexer := fixed
-	for _, line := range raw {
+	scan := diffScan{}
+	for i, line := range raw {
 		if fixed == nil && strings.HasPrefix(line, "diff --git ") {
 			lexer = lexerFor(diffPath(line))
 		}
 		if lexer == nil {
 			lexer = lexers.Fallback
 		}
-		lines = append(lines, highlightLine(lexer, style, line))
+		row := highlightLine(lexer, style, line)
+		scan.decorate(&row, line)
+		row.Src = i
+		lines = append(lines, row)
 		if fixed == nil && lexer == lexers.Fallback {
 			lexer = nil
 		}
 	}
 	return lines
+}
+
+type diffScan struct {
+	path   string
+	hunk   int
+	old    int
+	new    int
+	inHunk bool
+}
+
+func (s *diffScan) decorate(row *DiffLine, line string) {
+	switch {
+	case strings.HasPrefix(line, "diff --git "):
+		s.path = diffPath(line)
+		s.hunk = 0
+		s.inHunk = false
+	case strings.HasPrefix(line, "@@"):
+		oldStart, newStart, ok := parseHunkHeader(line)
+		if !ok {
+			return
+		}
+		s.hunk++
+		s.old = oldStart
+		s.new = newStart
+		s.inHunk = true
+		row.Kind = lineHunk
+		row.Old = oldStart
+		row.New = newStart
+	case s.inHunk && strings.HasPrefix(line, "+"):
+		row.Kind = lineAdd
+		row.New = s.new
+		s.new++
+	case s.inHunk && strings.HasPrefix(line, "-"):
+		row.Kind = lineDel
+		row.Old = s.old
+		s.old++
+	case s.inHunk && strings.HasPrefix(line, " "):
+		row.Kind = lineCtx
+		row.Old = s.old
+		row.New = s.new
+		s.old++
+		s.new++
+	}
+	row.Path = s.path
+	row.Hunk = s.hunk
+}
+
+func parseHunkHeader(line string) (oldStart, newStart int, ok bool) {
+	if !strings.HasPrefix(line, "@@ -") {
+		return 0, 0, false
+	}
+	rest := line[4:]
+	oldPart, rest, found := strings.Cut(rest, " ")
+	if !found {
+		return 0, 0, false
+	}
+	newPart, _, _ := strings.Cut(rest, " ")
+	if !strings.HasPrefix(newPart, "+") {
+		return 0, 0, false
+	}
+	oldStart, ok = parseLineNumber(oldPart)
+	if !ok {
+		return 0, 0, false
+	}
+	newStart, ok = parseLineNumber(newPart[1:])
+	return oldStart, newStart, ok
+}
+
+func parseLineNumber(part string) (int, bool) {
+	digits, _, _ := strings.Cut(part, ",")
+	n := 0
+	if digits == "" {
+		return 0, false
+	}
+	for _, r := range digits {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+		n = n*10 + int(r-'0')
+	}
+	return n, true
 }
 
 func lexerFor(filename string) chroma.Lexer {
@@ -242,7 +406,9 @@ func wrapLine(line DiffLine, width int) []DiffLine {
 		}
 	}
 	if len(cells) == 0 {
-		return []DiffLine{{Bg: line.Bg}}
+		row := line
+		row.Spans = nil
+		return []DiffLine{row}
 	}
 	var rows []DiffLine
 	start := 0
@@ -251,7 +417,7 @@ func wrapLine(line DiffLine, width int) []DiffLine {
 		end := start
 		lastSpace := -1
 		for end < len(cells) {
-			w := element.RuneWidth(cells[end].r)
+			w := ranch.RuneWidth(cells[end].r)
 			if col+w > width && end > start {
 				if cells[end].r == ' ' {
 					lastSpace = end
@@ -272,14 +438,14 @@ func wrapLine(line DiffLine, width int) []DiffLine {
 				next++
 			}
 		}
-		rows = append(rows, cellsToLine(cells[start:rowEnd], line.Bg))
+		rows = append(rows, cellsToLine(cells[start:rowEnd], line))
 		start = next
 	}
 	return rows
 }
 
-func cellsToLine(cells []styledRune, bg ranch.Color) DiffLine {
-	out := DiffLine{Bg: bg}
+func cellsToLine(cells []styledRune, line DiffLine) DiffLine {
+	out := DiffLine{Bg: line.Bg, Path: line.Path, Kind: line.Kind, Old: line.Old, New: line.New, Hunk: line.Hunk, Src: line.Src}
 	for _, cell := range cells {
 		if n := len(out.Spans); n > 0 && out.Spans[n-1].Style == cell.st {
 			out.Spans[n-1].Text += string(cell.r)

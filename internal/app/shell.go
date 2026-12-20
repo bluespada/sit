@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/bluespada/ranch"
@@ -23,17 +24,14 @@ func (a *App) Render() ranch.Element {
 		a.layout.Width.Set(width)
 		a.layout.Height.Set(height)
 	}
-	sidebarWidth := state.ClampSidebarWidth(ranch.UseField(a.layout.SidebarWidth.Field()))
-	if sidebarWidth > width-21 {
-		sidebarWidth = max(width-21, 10)
-	}
-	bodyHeight := max(height-2, 3)
-	changes := ranch.UseField(a.files.ChangesField())
-	branches := ranch.UseField(a.branches.ItemsField())
-	commits := ranch.UseField(a.commits.ItemsField())
-	filesH, branchesH, commitsH, spacerH := components.SidebarHeights(
-		bodyHeight,
-		components.FileRowCount(changes, ranch.UseField(a.files.CollapsedField())),
+	sidebarWidth := components.SidebarWidth(width, a.layout.SidebarWidth.Use())
+	bodyH := max(height-2, 3)
+	changes := a.files.ChangesStore().Use()
+	branches := a.branches.ItemsStore().Use()
+	commits := a.commits.ItemsStore().Use()
+	filesH, branchesH, commitsH := components.SidebarHeights(
+		bodyH,
+		components.FileRowCount(changes, a.files.CollapsedStore().Use()),
 		len(branches),
 		len(commits),
 	)
@@ -46,29 +44,28 @@ func (a *App) Render() ranch.Element {
 	if a.layout.CommitsHeight.Get() != commitsH {
 		a.layout.CommitsHeight.Set(commitsH)
 	}
-
-	spacer := ranch.Box{
-		Style: ranch.BoxStyle{
-			Width:  sidebarWidth,
-			Height: spacerH,
-		},
-	}
+	limit := components.SidebarMaxWidth(width)
 	sidebar := ranch.Box{
 		Style: ranch.BoxStyle{
-			Flex:   ranch.StyleFlexCol,
-			Width:  sidebarWidth,
-			Height: bodyHeight,
+			Flex:     ranch.StyleFlexCol,
+			Width:    sidebarWidth,
+			Height:   bodyH,
+			MinWidth: min(state.MinSidebarWidth, limit),
+			MaxWidth: limit,
 		},
-		Children: []ranch.Element{a.files.Scope(), spacer, a.branches.Scope(), a.commits.Scope()},
+		Resize: ranch.ResizeRight,
+		OnResize: func(size ranch.Size) {
+			a.layout.SidebarWidth.Set(state.ClampSidebarWidth(size.Width))
+		},
+		Children: []ranch.Element{ranch.Mount(a.files), ranch.Mount(a.branches), ranch.Mount(a.commits)},
 	}
 	body := ranch.Box{
 		Style: ranch.BoxStyle{
 			Flex:   ranch.StyleFlexRow,
-			Gap:    1,
 			Width:  width,
-			Height: bodyHeight,
+			Height: bodyH,
 		},
-		Children: []ranch.Element{sidebar, a.preview.Scope()},
+		Children: []ranch.Element{sidebar, ranch.Mount(a.preview)},
 	}
 	return ranch.Box{
 		Style: ranch.BoxStyle{
@@ -76,7 +73,7 @@ func (a *App) Render() ranch.Element {
 			Width:  width,
 			Height: height,
 		},
-		Children: []ranch.Element{a.header.Scope(), body, a.footer.Scope()},
+		Children: []ranch.Element{ranch.Mount(a.header), body, ranch.Mount(a.footer)},
 	}
 }
 
@@ -116,7 +113,10 @@ func (a *App) OnMount() {
 		gitDir, err := wr.GitDir()
 		if err == nil {
 			w, err := watch.New(wr.Root(), gitDir, func() {
-				a.run(func() { a.refreshCore() })
+				a.run(func() {
+					a.reloadReview()
+					a.refreshCore()
+				})
 			})
 			if err == nil {
 				a.watcher = w
@@ -176,17 +176,7 @@ func (a *App) sync() {
 }
 
 func (a *App) toggleHelp() {
-	if a.helpOpen.Load() {
-		ranch.NavPop(nil)
-		return
-	}
-	if !a.helpOpen.CompareAndSwap(false, true) {
-		return
-	}
-	go func() {
-		defer a.helpOpen.Store(false)
-		_, _ = ranch.NavModal(components.HelpModal(), nil)
-	}()
+	ranch.ShowModal(ranch.Modal{Content: components.HelpModal{}})
 }
 
 type menuChoice struct {
@@ -198,19 +188,89 @@ func (a *App) openDiscardMenu() {
 	if a.layout.Focus.Get() != state.FocusFiles {
 		return
 	}
+	if marked := a.files.MarkedChanges(); len(marked) > 0 {
+		a.openMarkedMenu(marked)
+		return
+	}
 	c, ok := a.files.Selected()
 	if !ok {
 		return
 	}
 	choices := a.discardChoices(c)
+	a.openMenu("Discard · "+c.Path, labelsOf(choices), func(i int) {
+		if i >= 0 && i < len(choices) {
+			choices[i].run()
+		}
+	})
+}
+
+func labelsOf(choices []menuChoice) []string {
 	labels := make([]string, len(choices))
 	for i := range choices {
 		labels[i] = choices[i].label
 	}
-	a.openMenu("Discard · "+c.Path, labels, func(i int) {
+	return labels
+}
+
+func (a *App) openMarkedMenu(marked []git.Change) {
+	choices := []menuChoice{{
+		label: fmt.Sprintf("Discard %d marked changes", len(marked)),
+		run:   func() { a.discardMarked(marked) },
+	}}
+	staged := 0
+	for _, c := range marked {
+		if c.Staged {
+			staged++
+		}
+	}
+	if staged > 0 {
+		choices = append(choices, menuChoice{
+			label: fmt.Sprintf("Unstage %d marked files", staged),
+			run: func() {
+				a.run(func() {
+					for _, c := range marked {
+						if !c.Staged {
+							continue
+						}
+						if err := a.repo.Unstage(c.Path); err != nil {
+							a.footer.SetNotice("unstage: "+err.Error(), true)
+							return
+						}
+					}
+					a.files.ClearMarks()
+					a.refreshCore()
+					a.footer.SetNotice(fmt.Sprintf("unstaged %d files", staged), false)
+				})
+			},
+		})
+	}
+	a.openMenu(fmt.Sprintf("Marked · %d files", len(marked)), labelsOf(choices), func(i int) {
 		if i >= 0 && i < len(choices) {
 			choices[i].run()
 		}
+	})
+}
+
+func (a *App) discardMarked(marked []git.Change) {
+	a.run(func() {
+		for _, c := range marked {
+			var err error
+			switch {
+			case c.Staged:
+				err = a.repo.DiscardAll(c.Path)
+			case c.Code == '?':
+				err = a.repo.DiscardUntracked(c.Path)
+			default:
+				err = a.repo.DiscardWorktree(c.Path)
+			}
+			if err != nil {
+				a.footer.SetNotice("discard: "+err.Error(), true)
+				return
+			}
+		}
+		a.files.ClearMarks()
+		a.refreshCore()
+		a.footer.SetNotice(fmt.Sprintf("discarded %d files", len(marked)), false)
 	})
 }
 
@@ -269,32 +329,15 @@ func (a *App) discardChoices(c git.Change) []menuChoice {
 }
 
 func (a *App) openMenu(title string, options []string, onPick func(int)) {
-	if a.menuOpen.Load() || a.helpOpen.Load() {
-		return
-	}
-	if !a.menuOpen.CompareAndSwap(false, true) {
-		return
-	}
 	a.menu.Set(title, options)
-	a.menuPick = onPick
-	go func() {
-		defer a.menuOpen.Store(false)
-		_, _ = ranch.NavModal(a.menu, nil)
-	}()
-}
-
-func (a *App) menuAccept() {
-	pick := a.menuPick
-	index := a.menu.Selected()
-	ranch.NavPop(true)
-	a.menuOpen.Store(false)
-	if pick == nil {
-		return
-	}
-	a.run(func() { pick(index) })
-}
-
-func (a *App) menuCancel() {
-	ranch.NavPop(nil)
-	a.menuOpen.Store(false)
+	ranch.ShowModal(ranch.Modal{
+		Content: a.menu,
+		OnClose: func(result any) {
+			index, ok := result.(int)
+			if !ok || onPick == nil {
+				return
+			}
+			a.run(func() { onPick(index) })
+		},
+	})
 }

@@ -1,0 +1,221 @@
+package git
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestGitEnvShouldDisableOptionalLocks(t *testing.T) {
+	found := false
+	for _, entry := range gitEnv() {
+		if entry == "GIT_OPTIONAL_LOCKS=0" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("gitEnv must set GIT_OPTIONAL_LOCKS=0 so status polling does not touch .git")
+	}
+}
+
+func TestStatusShouldNotModifyGitDir(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, out)
+		}
+	}
+	run("init", "-q")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	run("add", "a.txt")
+	run("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "init")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	runner, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	gitDir := filepath.Join(dir, ".git")
+	before, err := os.Stat(gitDir)
+	if err != nil {
+		t.Fatalf("stat .git: %v", err)
+	}
+	time.Sleep(10 * time.Millisecond)
+
+	if _, err := runner.Status(); err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+
+	after, err := os.Stat(gitDir)
+	if err != nil {
+		t.Fatalf("stat .git: %v", err)
+	}
+	if !before.ModTime().Equal(after.ModTime()) {
+		t.Fatalf(".git mtime changed from %v to %v; status took a lock", before.ModTime(), after.ModTime())
+	}
+}
+
+func TestApplyCachedShouldSendPatchOnStdin(t *testing.T) {
+	var gotArgs []string
+	var gotInput string
+	runner := &Runner{root: "/repo", runInput: func(input string, args ...string) (string, error) {
+		gotInput = input
+		gotArgs = append([]string(nil), args...)
+		return "", nil
+	}}
+
+	if err := runner.ApplyCached("patch body", false); err != nil {
+		t.Fatalf("ApplyCached: %v", err)
+	}
+
+	want := "apply --cached --whitespace=nowarn -"
+	if strings.Join(gotArgs, " ") != want || gotInput != "patch body" {
+		t.Fatalf("args=%q input=%q, want %q and patch body", gotArgs, gotInput, want)
+	}
+}
+
+func TestApplyCachedShouldPassReverseFlag(t *testing.T) {
+	var gotArgs []string
+	runner := &Runner{root: "/repo", runInput: func(input string, args ...string) (string, error) {
+		gotArgs = append([]string(nil), args...)
+		return "", nil
+	}}
+
+	if err := runner.ApplyCached("patch", true); err != nil {
+		t.Fatalf("ApplyCached: %v", err)
+	}
+
+	if strings.Join(gotArgs, " ") != "apply --cached --whitespace=nowarn --reverse -" {
+		t.Fatalf("args = %q, want reverse flag", gotArgs)
+	}
+}
+
+func TestStashPushShouldOnlyPassMessageWhenSet(t *testing.T) {
+	runner, args := recordingRunner("")
+
+	if err := runner.StashPush("wip"); err != nil {
+		t.Fatalf("StashPush: %v", err)
+	}
+	if strings.Join(*args, " ") != "stash push -m wip" {
+		t.Fatalf("args = %q, want stash push -m wip", *args)
+	}
+	if err := runner.StashPush(""); err != nil {
+		t.Fatalf("StashPush empty: %v", err)
+	}
+	if strings.Join(*args, " ") != "stash push" {
+		t.Fatalf("args = %q, want stash push", *args)
+	}
+}
+
+func TestOpsShouldPassExpectedArgs(t *testing.T) {
+	cases := []struct {
+		name string
+		run  func(*Runner) error
+		want string
+	}{
+		{"create", func(r *Runner) error { return r.CreateBranch("feat") }, "switch -c feat"},
+		{"rename", func(r *Runner) error { return r.RenameBranch("old", "new") }, "branch -m old new"},
+		{"delete", func(r *Runner) error { return r.DeleteBranch("dev") }, "branch -D dev"},
+		{"merge", func(r *Runner) error { return r.Merge("dev") }, "merge --no-edit dev"},
+		{"fetch", func(r *Runner) error { return r.Fetch() }, "fetch"},
+		{"pull", func(r *Runner) error { return r.Pull() }, "pull"},
+		{"push", func(r *Runner) error { return r.Push() }, "push"},
+		{"reset", func(r *Runner) error { return r.ResetHard("old0000") }, "reset --hard old0000"},
+		{"amend", func(r *Runner) error { return r.AmendCommit("msg") }, "commit --amend -m msg"},
+		{"stashpop", func(r *Runner) error { return r.StashPop("stash@{0}") }, "stash pop stash@{0}"},
+		{"stashdrop", func(r *Runner) error { return r.StashDrop("stash@{0}") }, "stash drop stash@{0}"},
+	}
+	for _, tc := range cases {
+		runner, args := recordingRunner("")
+		if err := tc.run(runner); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := strings.Join(*args, " "); got != tc.want {
+			t.Fatalf("%s args = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestConflictsShouldSplitNulSeparatedPaths(t *testing.T) {
+	runner, _ := recordingRunner("a.go\x00b.go\x00")
+
+	got, err := runner.Conflicts()
+
+	if err != nil {
+		t.Fatalf("Conflicts: %v", err)
+	}
+	if len(got) != 2 || got[0] != "a.go" || got[1] != "b.go" {
+		t.Fatalf("conflicts = %q, want a.go b.go", got)
+	}
+}
+
+func TestParseStashesShouldSplitRefAndMessage(t *testing.T) {
+	got := parseStashes("stash@{0}\x00WIP: first\nstash@{1}\x00WIP: second\n")
+
+	if len(got) != 2 || got[0].Ref != "stash@{0}" || got[0].Message != "WIP: first" || got[1].Ref != "stash@{1}" {
+		t.Fatalf("stashes = %+v", got)
+	}
+}
+
+func TestParseReflogShouldSplitHashAndSubject(t *testing.T) {
+	got := parseReflog("abc1234\x00commit: thing\ndef5678\x00checkout: moving\n")
+
+	if len(got) != 2 || got[0].Hash != "abc1234" || got[0].Subject != "commit: thing" || got[1].Hash != "def5678" {
+		t.Fatalf("reflog = %+v", got)
+	}
+}
+
+func TestParseGraphLogShouldSplitGraphHashSubjectAndRefs(t *testing.T) {
+	out := "* abc1234\x00Fix parser\x00HEAD -> main, origin/main\n" +
+		"| * def5678\x00Add tests\x00\n" +
+		"|/\n"
+
+	got := parseGraphLog(out)
+
+	if len(got) != 2 {
+		t.Fatalf("commits = %d, want 2", len(got))
+	}
+	if got[0].Hash != "abc1234" || got[0].Subject != "Fix parser (HEAD -> main, origin/main)" || got[0].Graph != "* " {
+		t.Fatalf("first = %+v", got[0])
+	}
+	if got[1].Hash != "def5678" || got[1].Subject != "Add tests" || got[1].Graph != "| * " {
+		t.Fatalf("second = %+v", got[1])
+	}
+}
+
+func TestLogGraphShouldRequestGraphFormat(t *testing.T) {
+	runner, args := recordingRunner("")
+
+	if _, err := runner.LogGraph(10); err != nil {
+		t.Fatalf("LogGraph: %v", err)
+	}
+
+	got := strings.Join(*args, " ")
+	if !strings.Contains(got, "--graph") || !strings.Contains(got, "--format=%h%x00%s%x00%D") || !strings.Contains(got, "-n 10") {
+		t.Fatalf("args = %q, want graph format with limit", got)
+	}
+}
+
+func TestReflogShouldRequestLimit(t *testing.T) {
+	runner, args := recordingRunner("")
+
+	if _, err := runner.Reflog(2); err != nil {
+		t.Fatalf("Reflog: %v", err)
+	}
+
+	if got := strings.Join(*args, " "); got != "reflog -n 2 --format=%h%x00%gs" {
+		t.Fatalf("args = %q", got)
+	}
+}

@@ -1,0 +1,418 @@
+package app
+
+import (
+	"encoding/base64"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/bluespada/ranch"
+	"github.com/bluespada/sit/internal/components"
+	"github.com/bluespada/sit/internal/review"
+	"github.com/bluespada/sit/internal/util/git"
+)
+
+func (a *App) openBlockersFor(path string) int {
+	if a.review == nil {
+		return 0
+	}
+	return len(a.review.BlockersFor(path))
+}
+
+func (a *App) openBlockersForMarked(marked []git.Change) int {
+	total := 0
+	for _, c := range marked {
+		total += a.openBlockersFor(c.Path)
+	}
+	return total
+}
+
+func (a *App) loadReview() error {
+	a.review = &review.Review{Repo: a.repoName}
+	gitDir, err := a.repo.GitDir()
+	if err != nil || gitDir == "" {
+		return nil
+	}
+	a.reviewPath = filepath.Join(gitDir, "review.sit")
+	data, err := os.ReadFile(a.reviewPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	a.reviewSaved = string(data)
+	parsed, err := review.Parse(a.reviewSaved)
+	if err != nil {
+		return err
+	}
+	a.review = parsed
+	return nil
+}
+
+func (a *App) saveReview() {
+	if a.reviewPath == "" || a.review == nil {
+		return
+	}
+	content := a.review.Write()
+	if err := os.WriteFile(a.reviewPath, []byte(content), 0o644); err != nil {
+		a.footer.SetNotice("review save: "+err.Error(), true)
+		return
+	}
+	a.reviewSaved = content
+}
+
+func (a *App) reloadReview() {
+	if a.reviewPath == "" {
+		return
+	}
+	data, err := os.ReadFile(a.reviewPath)
+	if err != nil {
+		return
+	}
+	if string(data) == a.reviewSaved {
+		return
+	}
+	parsed, err := review.Parse(string(data))
+	if err != nil {
+		a.footer.SetNotice("review reload: "+err.Error(), true)
+		return
+	}
+	a.review = parsed
+	a.reviewSaved = string(data)
+	a.refreshMarks()
+}
+
+func (a *App) refreshMarks() {
+	marks := map[int]bool{}
+	lines := a.preview.Lines()
+	if a.review != nil {
+		for i, line := range lines {
+			if line.Path == "" || line.Kind == components.LineHunk || line.Kind == components.LinePlain {
+				continue
+			}
+			ln := lineNumber(line)
+			for _, c := range a.review.Comments {
+				hi := c.End
+				if hi < c.Line {
+					hi = c.Line
+				}
+				if c.Path == line.Path && c.Side == line.Side() && ln >= c.Line && ln <= hi {
+					marks[i] = true
+					break
+				}
+			}
+		}
+	}
+	a.preview.SetMarks(marks)
+}
+
+func lineNumber(line components.DiffLine) int {
+	if line.Side() == 'L' {
+		return line.Old
+	}
+	return line.New
+}
+
+func (a *App) toggleReviewMode() {
+	if a.reviewMode.Load() {
+		a.exitReviewMode()
+		return
+	}
+	if len(a.preview.Lines()) == 0 {
+		a.footer.SetNotice("no diff to review", true)
+		return
+	}
+	a.preview.EnterLineMode()
+	a.reviewMode.Store(true)
+	a.footer.SetNotice("review: j/k move · v range · c comment · t severity · r status · n/p next · V verdict · i summary · e export · y copy · w save · esc exit", false)
+}
+
+func (a *App) exitReviewMode() {
+	a.reviewMode.Store(false)
+	a.preview.ExitLineMode()
+	a.footer.ClearNotice()
+}
+
+func (a *App) reviewKey(key ranch.Key) bool {
+	if isEscapeKey(key) {
+		a.exitReviewMode()
+		return true
+	}
+	if key.Mods == ranch.ModShift {
+		if key.Code == 'v' {
+			a.cycleVerdict()
+			return true
+		}
+		return false
+	}
+	if key.Mods != 0 {
+		return false
+	}
+	switch key.Code {
+	case ranch.KeyDown, 'j':
+		a.preview.MoveCursor(1)
+	case ranch.KeyUp, 'k':
+		a.preview.MoveCursor(-1)
+	case 'v':
+		a.preview.BeginRange()
+	case 'c':
+		a.addComment()
+	case 't':
+		a.cycleCommentSeverity()
+	case 'r':
+		a.cycleCommentStatus()
+	case 'n':
+		a.jumpComment(1)
+	case 'p':
+		a.jumpComment(-1)
+	case 'i':
+		a.showSummary()
+	case 'e':
+		a.exportReview()
+	case 'y':
+		a.copyReview()
+	case 'w':
+		a.saveReview()
+		a.footer.SetNotice("saved review", false)
+	case 'q', 'Q':
+		return false
+	}
+	return true
+}
+
+func (a *App) addComment() {
+	lines := a.preview.Lines()
+	cur := a.preview.CursorLine()
+	if cur < 0 || cur >= len(lines) {
+		a.footer.SetNotice("place the cursor on a diff line", true)
+		return
+	}
+	target := lines[cur]
+	if target.Path == "" || (target.Kind != components.LineAdd && target.Kind != components.LineDel && target.Kind != components.LineCtx) {
+		a.footer.SetNotice("place the cursor on a diff line", true)
+		return
+	}
+	start, end := a.anchorRange(lines, cur)
+	path := target.Path
+	side := target.Side()
+	a.prompt("Comment · "+path, "", func(body string) {
+		if body == "" {
+			return
+		}
+		c := a.review.Add(review.Comment{
+			Path:     path,
+			Side:     side,
+			Line:     start,
+			End:      end,
+			Severity: review.Minor,
+			Status:   review.Open,
+			Body:     body,
+		})
+		a.saveReview()
+		a.refreshMarks()
+		a.preview.ClearSelection()
+		a.footer.SetNotice(fmt.Sprintf("comment #%d added", c.ID), false)
+	})
+}
+
+func (a *App) anchorRange(lines []components.DiffLine, cur int) (int, int) {
+	target := lines[cur]
+	lo, hi := lineNumber(target), lineNumber(target)
+	for i := range a.preview.PickedLines() {
+		if i < 0 || i >= len(lines) {
+			continue
+		}
+		line := lines[i]
+		if line.Path != target.Path || line.Side() != target.Side() {
+			continue
+		}
+		n := lineNumber(line)
+		lo = min(lo, n)
+		hi = max(hi, n)
+	}
+	return lo, hi
+}
+
+func (a *App) commentAtCursor() *review.Comment {
+	lines := a.preview.Lines()
+	cur := a.preview.CursorLine()
+	if cur < 0 || cur >= len(lines) || a.review == nil {
+		return nil
+	}
+	line := lines[cur]
+	if line.Path == "" {
+		return nil
+	}
+	ln := lineNumber(line)
+	for i := range a.review.Comments {
+		c := &a.review.Comments[i]
+		hi := c.End
+		if hi < c.Line {
+			hi = c.Line
+		}
+		if c.Path == line.Path && c.Side == line.Side() && ln >= c.Line && ln <= hi {
+			return c
+		}
+	}
+	return nil
+}
+
+func (a *App) cycleCommentSeverity() {
+	c := a.commentAtCursor()
+	if c == nil {
+		a.footer.SetNotice("no comment on this line", true)
+		return
+	}
+	c.Severity = review.NextSeverity(c.Severity)
+	a.saveReview()
+	a.footer.SetNotice(fmt.Sprintf("#%d severity %s", c.ID, c.Severity), false)
+}
+
+func (a *App) cycleCommentStatus() {
+	c := a.commentAtCursor()
+	if c == nil {
+		a.footer.SetNotice("no comment on this line", true)
+		return
+	}
+	c.Status = review.NextStatus(c.Status)
+	a.saveReview()
+	a.footer.SetNotice(fmt.Sprintf("#%d status %s", c.ID, c.Status), false)
+}
+
+func (a *App) cycleVerdict() {
+	if a.review == nil {
+		return
+	}
+	a.review.Verdict = review.NextVerdict(a.review.Verdict)
+	a.saveReview()
+	a.footer.SetNotice("verdict: "+verdictLabel(a.review.Verdict), false)
+}
+
+func verdictLabel(v string) string {
+	if v == "" {
+		return "none"
+	}
+	return v
+}
+
+func (a *App) jumpComment(delta int) {
+	if a.review == nil || len(a.review.Comments) == 0 {
+		a.footer.SetNotice("no comments", true)
+		return
+	}
+	n := len(a.review.Comments)
+	if a.reviewIndex < 0 || a.reviewIndex >= n {
+		if delta > 0 {
+			a.reviewIndex = 0
+		} else {
+			a.reviewIndex = n - 1
+		}
+	} else {
+		a.reviewIndex = (a.reviewIndex + delta + n) % n
+	}
+	c := a.review.Comments[a.reviewIndex]
+	for i, line := range a.preview.Lines() {
+		if line.Path != c.Path || line.Side() != c.Side {
+			continue
+		}
+		if lineNumber(line) == c.Line {
+			a.preview.SetCursor(i)
+			a.preview.EnterLineMode()
+			return
+		}
+	}
+	a.footer.SetNotice("anchor drifted: line not in current diff", true)
+}
+
+func (a *App) showSummary() {
+	if a.review == nil {
+		return
+	}
+	s := a.review.Summary()
+	var b strings.Builder
+	fmt.Fprintf(&b, "verdict: %s\n", verdictLabel(a.review.Verdict))
+	fmt.Fprintf(&b, "comments: %d\n", s.Total)
+	fmt.Fprintf(&b, "blocker %d · major %d · minor %d · nit %d\n",
+		s.BySeverity[review.Blocker], s.BySeverity[review.Major], s.BySeverity[review.Minor], s.BySeverity[review.Nit])
+	fmt.Fprintf(&b, "open %d · resolved %d · wontfix %d\n",
+		s.ByStatus[review.Open], s.ByStatus[review.Resolved], s.ByStatus[review.Wontfix])
+	for _, c := range a.review.Comments {
+		b.WriteString("\n")
+		b.WriteString(review.Bracket(c))
+	}
+	a.showText("Review summary", b.String())
+}
+
+func (a *App) showText(title, body string) {
+	ranch.ShowModal(ranch.Modal{Content: components.NewTextView(title, body)})
+}
+
+func (a *App) exportReview() {
+	if a.review == nil {
+		return
+	}
+	text := a.reviewExport()
+	a.showText("Review export", text)
+}
+
+func (a *App) reviewExport() string {
+	var b strings.Builder
+	files := map[string]bool{}
+	var order []string
+	for _, c := range a.review.Comments {
+		if !files[c.Path] {
+			files[c.Path] = true
+			order = append(order, c.Path)
+		}
+	}
+	for _, path := range order {
+		text := ""
+		for _, change := range a.files.Changes() {
+			if change.Path != path {
+				continue
+			}
+			if diff, err := a.repo.Diff(change); err == nil {
+				text = diff
+			}
+			break
+		}
+		if text == "" {
+			continue
+		}
+		lines := components.HighlightDiff(text, path)
+		for _, line := range lines {
+			b.WriteString(line.Text())
+			b.WriteString("\n")
+			for _, c := range a.review.Comments {
+				if c.Path != line.Path || c.Side != line.Side() {
+					continue
+				}
+				ln := lineNumber(line)
+				hi := c.End
+				if hi < c.Line {
+					hi = c.Line
+				}
+				if ln >= c.Line && ln <= hi {
+					fmt.Fprintf(&b, "    %s\n", review.Bracket(c))
+				}
+			}
+		}
+	}
+	return b.String()
+}
+
+func (a *App) copyReview() {
+	if a.review == nil || len(a.review.Comments) == 0 {
+		a.footer.SetNotice("no comments to copy", true)
+		return
+	}
+	payload := a.review.Bracket()
+	encoded := base64.StdEncoding.EncodeToString([]byte(payload))
+	if _, err := fmt.Fprintf(a.out, "\x1b]52;c;%s\x07", encoded); err != nil {
+		a.footer.SetNotice("copy: "+err.Error(), true)
+		return
+	}
+	a.footer.SetNotice(fmt.Sprintf("copied %d comments", len(a.review.Comments)), false)
+}

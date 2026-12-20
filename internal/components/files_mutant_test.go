@@ -27,7 +27,7 @@ func TestOrderChangesMutantShouldPreserveEveryChange(t *testing.T) {
 
 func TestFilesMutantSelectedShouldIgnoreFolderRows(t *testing.T) {
 	layout := state.NewLayout()
-	files := NewFiles(layout, nil, nil)
+	files := NewFiles(layout, nil)
 	files.SetChanges([]git.Change{
 		{Path: "pkg/a.go", Code: '?', Staged: false},
 		{Path: "root.go", Code: '?', Staged: false},
@@ -49,7 +49,7 @@ func TestFilesMutantSelectedShouldIgnoreFolderRows(t *testing.T) {
 
 func TestFilesMutantCollapseShouldKeepCursorInBounds(t *testing.T) {
 	layout := state.NewLayout()
-	files := NewFiles(layout, nil, nil)
+	files := NewFiles(layout, nil)
 	files.SetChanges([]git.Change{
 		{Path: "pkg/a.go", Code: '?', Staged: false},
 		{Path: "pkg/b.go", Code: '?', Staged: false},
@@ -66,8 +66,8 @@ func TestFilesMutantCollapseShouldKeepCursorInBounds(t *testing.T) {
 	if !ok || !selection.Dir || selection.Path != "" {
 		t.Fatalf("selection = %+v/%v, want collapsed root", selection, ok)
 	}
-	if got := len(files.rows()); got != 2 {
-		t.Fatalf("rows = %d, want header and root only", got)
+	if got := len(files.rows()); got != 1 {
+		t.Fatalf("rows = %d, want root only", got)
 	}
 }
 
@@ -80,21 +80,6 @@ func TestClampMutantShouldHoldBoundaries(t *testing.T) {
 	}
 	if got := clamp(50, 0, 10); got != 10 {
 		t.Fatalf("clamp(50) = %d, want 10", got)
-	}
-}
-
-func TestScrollToFractionMutantShouldBoundEnds(t *testing.T) {
-	if got := scrollToFraction(-1, 20); got != 0 {
-		t.Fatalf("fraction -1 = %d, want 0", got)
-	}
-	if got := scrollToFraction(2, 20); got != 20 {
-		t.Fatalf("fraction 2 = %d, want 20", got)
-	}
-	if got := scrollToFraction(0.5, 20); got != 10 {
-		t.Fatalf("fraction 0.5 = %d, want 10", got)
-	}
-	if got := scrollToFraction(0.5, 0); got != 0 {
-		t.Fatalf("fraction on empty = %d, want 0", got)
 	}
 }
 

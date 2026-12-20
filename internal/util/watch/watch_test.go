@@ -36,6 +36,19 @@ func TestWatcherShouldNotifyOnGitDirChange(t *testing.T) {
 	}
 }
 
+func TestIgnoreEventShouldSkipGitLockFiles(t *testing.T) {
+	for _, name := range []string{"/repo/.git/index.lock", "/repo/.git/HEAD.lock"} {
+		if !ignoreEvent(name) {
+			t.Fatalf("ignoreEvent(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"/repo/.git/index", "/repo/.git/HEAD", "/repo/a.lock.txt"} {
+		if ignoreEvent(name) {
+			t.Fatalf("ignoreEvent(%q) = true, want false", name)
+		}
+	}
+}
+
 func TestWatcherCloseShouldBeIdempotentPerCall(t *testing.T) {
 	dir := t.TempDir()
 	w, err := New(dir, dir, func() {})

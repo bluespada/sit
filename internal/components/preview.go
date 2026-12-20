@@ -1,6 +1,7 @@
 package components
 
 import (
+	"maps"
 	"sync"
 
 	"github.com/bluespada/ranch"
@@ -8,19 +9,19 @@ import (
 )
 
 type PreviewState struct {
-	Title     state.Signal[string]
-	Lines     state.Signal[[]DiffLine]
-	Image     state.Signal[string]
-	ScrollPos state.Signal[int]
+	Title     *ranch.Store[string]
+	Lines     *ranch.Store[[]DiffLine]
+	Image     *ranch.Store[string]
+	ScrollPos *ranch.Store[int]
+	Cursor    *ranch.Store[int]
+	Anchor    *ranch.Store[int]
+	Picked    *ranch.Store[map[int]bool]
+	Marks     *ranch.Store[map[int]bool]
 }
 
 type Preview struct {
-	state      PreviewState
-	layout     *state.Layout
-	scrollBar  *scrollBar
-	onScroll   func(delta int)
-	onScrollTo func(fraction float64)
-	scope      *ranch.Scope
+	state  PreviewState
+	layout *state.Layout
 
 	mu           sync.Mutex
 	cacheVersion uint64
@@ -28,25 +29,21 @@ type Preview struct {
 	cache        []DiffLine
 }
 
-func NewPreview(layout *state.Layout, onScroll func(int), onScrollTo func(float64)) *Preview {
-	p := &Preview{layout: layout, onScroll: onScroll, onScrollTo: onScrollTo, scrollBar: newScrollBar()}
-	p.state.Title.Init("Preview")
-	p.state.Lines.Init(nil)
-	p.state.Image.Init("")
-	p.state.ScrollPos.Init(0)
-	p.scope = ranch.NewScope(p.Render)
-	return p
+func NewPreview(layout *state.Layout) *Preview {
+	return &Preview{
+		layout: layout,
+		state: PreviewState{
+			Title:     ranch.NewStore("Preview"),
+			Lines:     ranch.NewStore[[]DiffLine](nil),
+			Image:     ranch.NewStore(""),
+			ScrollPos: ranch.NewStore(0),
+			Cursor:    ranch.NewStore(-1),
+			Anchor:    ranch.NewStore(-1),
+			Picked:    ranch.NewStore(map[int]bool{}),
+			Marks:     ranch.NewStore(map[int]bool{}),
+		},
+	}
 }
-
-func (p *Preview) Bind(set *ranch.StateSet) {
-	set.Use(p.state.Title.Field())
-	set.Use(p.state.Lines.Field())
-	set.Use(p.state.Image.Field())
-	set.Use(p.state.ScrollPos.Field())
-	p.scrollBar.bind(set)
-}
-
-func (p *Preview) Scope() ranch.Element { return p.scope }
 
 func (p *Preview) Title() string { return p.state.Title.Get() }
 
@@ -69,6 +66,175 @@ func (p *Preview) SetImage(title, data string) {
 	if p.state.ScrollPos.Get() != 0 {
 		p.state.ScrollPos.Set(0)
 	}
+	p.resetCursor(0)
+}
+
+func (p *Preview) resetCursor(n int) {
+	if p.state.Cursor.Get() >= 0 {
+		p.state.Cursor.Set(clamp(p.state.Cursor.Get(), 0, max(n-1, 0)))
+	}
+	p.state.Anchor.Set(-1)
+	if len(p.state.Picked.Get()) > 0 {
+		p.state.Picked.Set(map[int]bool{})
+	}
+}
+
+func (p *Preview) EnterLineMode() {
+	n := len(p.state.Lines.Get())
+	p.state.Cursor.Set(clamp(max(p.state.Cursor.Get(), 0), 0, max(n-1, 0)))
+}
+
+func (p *Preview) ExitLineMode() {
+	p.state.Cursor.Set(-1)
+	p.ClearSelection()
+}
+
+func (p *Preview) MoveCursor(delta int) {
+	n := len(p.state.Lines.Get())
+	if n == 0 {
+		return
+	}
+	cur := p.state.Cursor.Get()
+	if cur < 0 {
+		cur = 0
+	} else {
+		cur = clamp(cur+delta, 0, n-1)
+	}
+	p.state.Cursor.Set(cur)
+	if anchor := p.state.Anchor.Get(); anchor >= 0 {
+		p.applyRange(anchor, cur)
+	}
+	p.ensureVisible(cur)
+}
+
+func (p *Preview) JumpCursor(top bool) {
+	n := len(p.state.Lines.Get())
+	if n == 0 {
+		return
+	}
+	cur := n - 1
+	if top {
+		cur = 0
+	}
+	p.state.Cursor.Set(cur)
+	if anchor := p.state.Anchor.Get(); anchor >= 0 {
+		p.applyRange(anchor, cur)
+	}
+	p.ensureVisible(cur)
+}
+
+func (p *Preview) SetCursor(idx int) {
+	n := len(p.state.Lines.Get())
+	if n == 0 {
+		return
+	}
+	idx = clamp(idx, 0, n-1)
+	p.state.Cursor.Set(idx)
+	p.ensureVisible(idx)
+}
+
+func (p *Preview) CursorLine() int { return p.state.Cursor.Get() }
+
+func (p *Preview) SetMarks(marks map[int]bool) {
+	if len(marks) == 0 && len(p.state.Marks.Get()) == 0 {
+		return
+	}
+	p.state.Marks.Set(marks)
+}
+
+func (p *Preview) TogglePick() {
+	lines := p.state.Lines.Get()
+	cur := p.state.Cursor.Get()
+	if cur < 0 || cur >= len(lines) {
+		return
+	}
+	if lines[cur].Kind != lineAdd && lines[cur].Kind != lineDel {
+		return
+	}
+	next := maps.Clone(p.state.Picked.Get())
+	if next == nil {
+		next = map[int]bool{}
+	}
+	if next[cur] {
+		delete(next, cur)
+	} else {
+		next[cur] = true
+	}
+	p.state.Picked.Set(next)
+	p.state.Anchor.Set(-1)
+}
+
+func (p *Preview) BeginRange() {
+	if p.state.Anchor.Get() >= 0 {
+		p.state.Anchor.Set(-1)
+		return
+	}
+	n := len(p.state.Lines.Get())
+	if n == 0 {
+		return
+	}
+	p.state.Anchor.Set(clamp(p.state.Cursor.Get(), 0, n-1))
+}
+
+func (p *Preview) applyRange(anchor, cur int) {
+	lines := p.state.Lines.Get()
+	lo, hi := min(anchor, cur), max(anchor, cur)
+	next := map[int]bool{}
+	for i := lo; i <= hi && i < len(lines); i++ {
+		if lines[i].Kind == lineAdd || lines[i].Kind == lineDel {
+			next[i] = true
+		}
+	}
+	p.state.Picked.Set(next)
+}
+
+func (p *Preview) ClearSelection() {
+	p.state.Anchor.Set(-1)
+	if len(p.state.Picked.Get()) > 0 {
+		p.state.Picked.Set(map[int]bool{})
+	}
+}
+
+func (p *Preview) PickedLines() map[int]bool { return p.state.Picked.Get() }
+
+func (p *Preview) HunkPicks() map[int]bool {
+	lines := p.state.Lines.Get()
+	cur := p.state.Cursor.Get()
+	if cur < 0 || cur >= len(lines) {
+		return nil
+	}
+	target := lines[cur]
+	next := map[int]bool{}
+	for i, line := range lines {
+		if line.Path == target.Path && line.Hunk == target.Hunk && (line.Kind == lineAdd || line.Kind == lineDel) {
+			next[i] = true
+		}
+	}
+	return next
+}
+
+func (p *Preview) ensureVisible(cur int) {
+	wrapped := p.wrapped(p.state.Lines.Get())
+	row := -1
+	for i, line := range wrapped {
+		if line.Src == cur {
+			row = i
+			break
+		}
+	}
+	if row < 0 {
+		return
+	}
+	_, height := p.layout.Dimensions()
+	inner := previewInner(height)
+	offset := p.state.ScrollPos.Get()
+	if row < offset {
+		p.state.ScrollPos.Set(row)
+		return
+	}
+	if row >= offset+inner {
+		p.state.ScrollPos.Set(row - inner + 1)
+	}
 }
 
 func (p *Preview) Set(title string, lines []DiffLine, reset bool) {
@@ -80,6 +246,7 @@ func (p *Preview) Set(title string, lines []DiffLine, reset bool) {
 		if p.state.Image.Get() != "" {
 			p.state.Image.Set("")
 		}
+		p.resetCursor(len(lines))
 		return
 	}
 	if p.state.Image.Get() != "" {
@@ -87,6 +254,7 @@ func (p *Preview) Set(title string, lines []DiffLine, reset bool) {
 	}
 	p.state.Title.Set(title)
 	p.state.Lines.Set(lines)
+	p.resetCursor(len(lines))
 	if reset {
 		p.state.ScrollPos.Set(0)
 		return
@@ -98,12 +266,6 @@ func (p *Preview) Set(title string, lines []DiffLine, reset bool) {
 
 func (p *Preview) Scroll(delta int) {
 	p.state.ScrollPos.Set(clamp(p.state.ScrollPos.Get()+delta, 0, p.maxScroll()))
-	p.scrollBar.touch()
-}
-
-func (p *Preview) ScrollTo(fraction float64) {
-	p.state.ScrollPos.Set(scrollToFraction(fraction, p.maxScroll()))
-	p.scrollBar.touch()
 }
 
 func (p *Preview) maxScroll() int {
@@ -114,17 +276,14 @@ func (p *Preview) maxScroll() int {
 
 func (p *Preview) contentWidth() int {
 	width, _ := p.layout.Dimensions()
-	sidebarWidth := clamp(p.layout.SidebarWidth.Get(), minSidebarWidth, state.MaxSidebarWidth)
-	if sidebarWidth > width-minPreviewWidth-1 {
-		sidebarWidth = max(width-minPreviewWidth-1, 10)
-	}
-	previewWidth := max(width-sidebarWidth-1, 10)
+	sidebarWidth := SidebarWidth(width, p.layout.SidebarWidth.Get())
+	previewWidth := max(width-sidebarWidth, 10)
 	return max(previewWidth-2-1, 1)
 }
 
 func (p *Preview) wrapped(lines []DiffLine) []DiffLine {
 	width := p.contentWidth()
-	version := p.state.Lines.Field().Version()
+	version := p.state.Lines.Version()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.cache != nil && p.cacheVersion == version && p.cacheWidth == width {
@@ -156,20 +315,15 @@ func linesEqual(a, b []DiffLine) bool {
 func previewInner(height int) int { return max(bodyHeight(height)-2, 1) }
 
 func (p *Preview) Render() ranch.Element {
-	title := ranch.UseField(p.state.Title.Field())
-	lines := ranch.UseField(p.state.Lines.Field())
-	image := ranch.UseField(p.state.Image.Field())
-	scroll := ranch.UseField(p.state.ScrollPos.Field())
-	width := ranch.UseField(p.layout.Width.Field())
-	height := ranch.UseField(p.layout.Height.Field())
-	sidebarWidth := clamp(ranch.UseField(p.layout.SidebarWidth.Field()), minSidebarWidth, state.MaxSidebarWidth)
-	if sidebarWidth > width-minPreviewWidth-1 {
-		sidebarWidth = max(width-minPreviewWidth-1, 10)
-	}
-	previewWidth := max(width-sidebarWidth-1, 10)
+	title := p.state.Title.Use()
+	lines := p.state.Lines.Use()
+	image := p.state.Image.Use()
+	width := p.layout.Width.Use()
+	height := p.layout.Height.Use()
+	sidebarWidth := SidebarWidth(width, p.layout.SidebarWidth.Use())
+	previewWidth := max(width-sidebarWidth, 10)
 	inner := previewInner(height)
 	wrapped := p.wrapped(lines)
-	offset := clamp(scroll, 0, max(len(wrapped)-inner, 0))
 	var child ranch.Element
 	if image != "" {
 		child = ranch.Image{
@@ -180,18 +334,28 @@ func (p *Preview) Render() ranch.Element {
 		}
 	} else if len(wrapped) == 0 {
 		child = ranch.Text{
-			Style:    ranch.TextStyle{Dim: true},
-			Child:    "no preview",
-			Overflow: ranch.TextOverflowClip,
+			Style: ranch.TextStyle{Dim: true, Wrap: ranch.WrapStyle{Overflow: ranch.TextOverflowClip}},
+			Child: "no preview",
 		}
 	} else {
-		child = Highlighted{Lines: wrapped}
+		cursor := p.state.Cursor.Use()
+		picked := p.state.Picked.Use()
+		marks := p.state.Marks.Use()
+		width := previewWidth - 2
+		child = ranch.ListView{
+			Style: ranch.ScrollStyle{
+				Height:    inner,
+				ScrollBar: ranch.ScrollBarThin,
+				HideAfter: scrollBarIdle,
+			},
+			Count:     len(wrapped),
+			RowHeight: 1,
+			Offset:    p.state.ScrollPos,
+			Row: func(i int) ranch.Element {
+				return diffRow(wrapped[i], width, cursor, picked, marks)
+			},
+		}
 	}
-	styles := ranch.ScrollStyle{
-		Height:    inner,
-		ScrollBar: ranch.ScrollBarThin,
-	}
-	hide := !ranch.UseField(p.scrollBar.visible.Field())
 	return ranch.Box{
 		Style: ranch.BoxStyle{
 			Width:  previewWidth,
@@ -202,15 +366,6 @@ func (p *Preview) Render() ranch.Element {
 			},
 			Color: ranch.ColorBrightBlack,
 		},
-		Children: []ranch.Element{
-			ranch.ScrollView{
-				Style:         styles,
-				Offset:        offset,
-				HideScrollBar: hide,
-				OnScroll:      p.onScroll,
-				OnScrollTo:    p.onScrollTo,
-				Child:         child,
-			},
-		},
+		Children: []ranch.Element{child},
 	}
 }

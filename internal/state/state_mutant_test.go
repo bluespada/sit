@@ -29,14 +29,15 @@ func TestClampSidebarWidthMutantShouldHoldBounds(t *testing.T) {
 	}
 }
 
-func TestSignalMutantInitShouldNotBumpVersion(t *testing.T) {
-	var s Signal[int]
-	s.Init(7)
-
-	if got := s.Field().Version(); got != 0 {
-		t.Fatalf("version after Init = %d, want 0", got)
+func TestTitleMutantShouldNameEveryFocus(t *testing.T) {
+	want := map[Focus]string{
+		FocusFiles:    "Files",
+		FocusBranches: "Branches",
+		FocusCommits:  "Commits",
 	}
-	if got := s.Get(); got != 7 {
-		t.Fatalf("get after Init = %d, want 7", got)
+	for focus, title := range want {
+		if got := focus.Title(); got != title {
+			t.Fatalf("title(%v) = %q, want %q", focus, got, title)
+		}
 	}
 }
