@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/alecthomas/chroma/v2 v2.27.0
-	github.com/bluespada/ranch v0.0.2
+	github.com/bluespada/ranch v0.0.8
 	github.com/fsnotify/fsnotify v1.10.1
 )
 
