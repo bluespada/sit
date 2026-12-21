@@ -119,6 +119,9 @@ type App struct {
 	pendingAt    time.Time
 	redoMu       sync.Mutex
 	redoHash     string
+	quickMu      sync.Mutex
+	quickKey     quickCacheKey
+	quickCache   *paletteRanker
 }
 
 func New(repo Repo, repoName string) (*App, error) {

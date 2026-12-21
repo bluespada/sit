@@ -108,7 +108,7 @@ Every panel:
 - `J`/`K` or PgUp/PgDn: scroll the diff preview; `r`: refresh repository state;
   `R`: review mode; `Z`: redo the last undone reset (`git reset --soft` back to
   the saved hash).
-- `ctrl+p`: go to file or hunk; type `>` to search commands instead.
+- `ctrl+p`: go to file, hunk, or comment; type `>` to search commands instead.
 - `ctrl+shift+p`: command palette over every action with its key.
 - `:`: command line on the footer row (`:gpush -u`, `:gpull --rebase`,
   `:greview approve`); suggestions show above it, `tab` completes, `up`/`down`
@@ -207,10 +207,11 @@ refused until it is resolved or marked `wontfix`.
 
 `:` opens the command line in the footer row with a suggestion list above it:
 `tab` completes the selected command or option, `up`/`down` move the selection.
-`ctrl+p` opens a go-to over changed files and the preview's hunks (typing `>`
-searches commands there), and `ctrl+shift+p` opens the command palette. Prefix
-and substring matches rank first; ties are ordered by a BM25 index
-(`internal/util/bm25`).
+`ctrl+p` opens a go-to over changed files, preview hunks (searched by their
+changed line contents), and review comments; typing `>` searches commands
+there. `ctrl+shift+p` opens the command palette. Paths, command names, and
+aliases match fuzzily as subsequences; hunk contents and comment bodies are
+ranked by a BM25 index (`internal/util/bm25`).
 
 - `:review [approve|request-changes|comment|none]` (alias `:greview`): enter
   or leave review mode, or set the verdict directly.

@@ -7,6 +7,7 @@ import (
 
 	"github.com/bluespada/ranch"
 	"github.com/bluespada/sit/internal/components"
+	"github.com/bluespada/sit/internal/review"
 	"github.com/bluespada/sit/internal/state"
 	"github.com/bluespada/sit/internal/util/bm25"
 )
@@ -63,8 +64,9 @@ func findCommand(name string) (command, bool) {
 }
 
 type paletteDoc struct {
-	item components.PaletteItem
-	text string
+	item  components.PaletteItem
+	text  string
+	fuzzy string
 }
 
 func baseName(title string) string {
@@ -74,59 +76,135 @@ func baseName(title string) string {
 	return title
 }
 
-func rankDocs(docs []paletteDoc, query string, limit int) []components.PaletteItem {
+func fuzzyScore(query, text string) (int, bool) {
+	q := []rune(query)
+	if len(q) == 0 {
+		return 0, true
+	}
+	t := []rune(text)
+	score := 0
+	at := 0
+	prev := -2
+	for _, r := range q {
+		found := -1
+		for i := at; i < len(t); i++ {
+			if t[i] == r {
+				found = i
+				break
+			}
+		}
+		if found < 0 {
+			return 0, false
+		}
+		score++
+		gap := found - prev - 1
+		if prev >= 0 {
+			if gap == 0 {
+				score += 4
+			} else {
+				score -= min(gap, 4)
+			}
+		}
+		if found == 0 {
+			score += 5
+		} else if isWordBreak(t[found-1]) {
+			score += 3
+		}
+		prev = found
+		at = found + 1
+	}
+	return score, true
+}
+
+func isWordBreak(r rune) bool {
+	switch r {
+	case ' ', '/', '\\', '.', '_', '-', ':', '>', '(', '[':
+		return true
+	}
+	return false
+}
+
+type paletteRanker struct {
+	docs  []paletteDoc
+	index *bm25.Index
+}
+
+func newPaletteRanker(docs []paletteDoc) *paletteRanker {
+	r := &paletteRanker{docs: docs}
+	bmDocs := make([]bm25.Document, 0, len(docs))
+	for _, d := range docs {
+		if d.text == "" {
+			continue
+		}
+		bmDocs = append(bmDocs, bm25.Document{ID: d.item.ID, Text: d.text})
+	}
+	if len(bmDocs) == 0 {
+		return r
+	}
+	if idx, err := bm25.New(bmDocs, bm25.DefaultOptions()); err == nil {
+		r.index = idx
+	}
+	return r
+}
+
+func (r *paletteRanker) rank(query string, limit int) []components.PaletteItem {
 	q := strings.TrimSpace(query)
 	if q == "" {
-		n := min(len(docs), limit)
+		n := min(len(r.docs), limit)
 		out := make([]components.PaletteItem, 0, n)
-		for _, d := range docs[:n] {
+		for _, d := range r.docs[:n] {
 			out = append(out, d.item)
 		}
 		return out
 	}
 	lower := strings.ToLower(q)
 	scores := map[string]float64{}
-	if len(docs) > 0 {
-		bmDocs := make([]bm25.Document, 0, len(docs))
-		for _, d := range docs {
-			bmDocs = append(bmDocs, bm25.Document{ID: d.item.ID, Text: d.text})
-		}
-		if idx, err := bm25.New(bmDocs, bm25.DefaultOptions()); err == nil {
-			for _, res := range idx.Search(q, len(bmDocs)) {
-				scores[res.ID] = res.Score
-			}
+	if r.index != nil {
+		for _, res := range r.index.Search(q, len(r.docs)) {
+			scores[res.ID] = res.Score
 		}
 	}
 	type cand struct {
 		doc   int
 		tier  int
+		fuzzy int
 		score float64
 	}
-	cands := make([]cand, 0, len(docs))
-	for i, d := range docs {
+	cands := make([]cand, 0, len(r.docs))
+	for i, d := range r.docs {
 		title := strings.ToLower(d.item.Title)
+		small := d.fuzzy
+		if small == "" {
+			small = d.item.Title
+		}
+		small = strings.ToLower(small)
 		text := strings.ToLower(d.text)
+		score, bm25Hit := scores[d.item.ID]
+		fz, fuzzyOK := fuzzyScore(lower, small)
 		tier := -1
 		switch {
-		case strings.HasPrefix(title, lower) || strings.HasPrefix(baseName(title), lower):
+		case strings.HasPrefix(title, lower) || strings.HasPrefix(baseName(title), lower) || strings.HasPrefix(small, lower):
 			tier = 0
-		case strings.Contains(title, lower):
+		case strings.Contains(title, lower) || strings.Contains(small, lower):
 			tier = 1
-		case strings.Contains(text, lower):
+		case text != "" && strings.Contains(text, lower):
 			tier = 2
-		default:
-			if _, ok := scores[d.item.ID]; ok {
-				tier = 3
-			}
+		case fuzzyOK:
+			tier = 3
+		case bm25Hit:
+			tier = 4
 		}
 		if tier < 0 {
 			continue
 		}
-		cands = append(cands, cand{doc: i, tier: tier, score: scores[d.item.ID]})
+		cands = append(cands, cand{doc: i, tier: tier, fuzzy: fz, score: score})
 	}
 	slices.SortStableFunc(cands, func(a, b cand) int {
 		if a.tier != b.tier {
 			return a.tier - b.tier
+		}
+		if a.fuzzy != b.fuzzy {
+			return b.fuzzy - a.fuzzy
 		}
 		switch {
 		case a.score > b.score:
@@ -141,9 +219,13 @@ func rankDocs(docs []paletteDoc, query string, limit int) []components.PaletteIt
 	}
 	out := make([]components.PaletteItem, 0, len(cands))
 	for _, c := range cands {
-		out = append(out, docs[c.doc].item)
+		out = append(out, r.docs[c.doc].item)
 	}
 	return out
+}
+
+func rankDocs(docs []paletteDoc, query string, limit int) []components.PaletteItem {
+	return newPaletteRanker(docs).rank(query, limit)
 }
 
 func (a *App) openQuickOpen(initial string) {
@@ -215,7 +297,29 @@ func (a *App) quickOpenItems(query string) []components.PaletteItem {
 	if strings.HasPrefix(trimmed, ">") {
 		return rankDocs(a.commandDocs(), strings.TrimSpace(trimmed[1:]), 50)
 	}
-	return rankDocs(a.quickDocs(), trimmed, 50)
+	return a.quickRanker().rank(trimmed, 50)
+}
+
+type quickCacheKey struct {
+	changes  uint64
+	lines    uint64
+	comments uint64
+}
+
+func (a *App) quickRanker() *paletteRanker {
+	key := quickCacheKey{
+		changes:  a.files.ChangesVersion(),
+		lines:    a.preview.LinesVersion(),
+		comments: a.preview.CommentsVersion(),
+	}
+	a.quickMu.Lock()
+	defer a.quickMu.Unlock()
+	if a.quickCache != nil && a.quickKey == key {
+		return a.quickCache
+	}
+	a.quickCache = newPaletteRanker(a.quickDocs())
+	a.quickKey = key
+	return a.quickCache
 }
 
 func (a *App) quickDocs() []paletteDoc {
@@ -230,23 +334,68 @@ func (a *App) quickDocs() []paletteDoc {
 			code = "staged " + code
 		}
 		docs = append(docs, paletteDoc{
-			item: components.PaletteItem{ID: "file:" + c.Path, Title: c.Path, Key: "file", Hint: code},
-			text: "file " + c.Path,
+			item:  components.PaletteItem{ID: "file:" + c.Path, Title: c.Path, Key: "file", Hint: code},
+			fuzzy: c.Path,
 		})
 	}
-	for i, line := range a.preview.Lines() {
-		if line.Kind != components.LineHunk {
+	docs = appendHunkDocs(docs, a.preview.Lines())
+	docs = appendCommentDocs(docs, a.review)
+	return docs
+}
+
+func appendHunkDocs(docs []paletteDoc, lines []components.DiffLine) []paletteDoc {
+	for i := 0; i < len(lines); i++ {
+		header := lines[i]
+		if header.Kind != components.LineHunk {
 			continue
 		}
-		header := strings.TrimSpace(line.Text())
+		headerText := strings.TrimSpace(header.Text())
+		var body strings.Builder
+		fmt.Fprintf(&body, "hunk %s %s", header.Path, headerText)
+		for j := i + 1; j < len(lines); j++ {
+			line := lines[j]
+			if line.Kind == components.LineHunk || line.Path != header.Path {
+				break
+			}
+			switch line.Kind {
+			case components.LineAdd, components.LineDel, components.LineCtx:
+				body.WriteByte('\n')
+				body.WriteString(line.Text())
+			}
+		}
 		docs = append(docs, paletteDoc{
 			item: components.PaletteItem{
 				ID:    fmt.Sprintf("hunk:%d", i),
-				Title: header,
+				Title: headerText,
 				Key:   "hunk",
-				Hint:  fmt.Sprintf("%s:%d", line.Path, line.New),
+				Hint:  fmt.Sprintf("%s:%d", header.Path, header.New),
 			},
-			text: "hunk " + line.Path + " " + header,
+			text:  body.String(),
+			fuzzy: header.Path,
+		})
+	}
+	return docs
+}
+
+func appendCommentDocs(docs []paletteDoc, r *review.Review) []paletteDoc {
+	if r == nil {
+		return docs
+	}
+	for _, c := range r.Comments {
+		loc := fmt.Sprintf("%s:%d", c.Path, c.Line)
+		body := strings.Join(strings.Fields(c.Body), " ")
+		hint := loc
+		if body != "" {
+			hint = loc + " " + body
+		}
+		docs = append(docs, paletteDoc{
+			item: components.PaletteItem{
+				ID:    fmt.Sprintf("comment:%d", c.ID),
+				Title: fmt.Sprintf("#%d %s · %s", c.ID, c.Severity, c.Status),
+				Key:   "comment",
+				Hint:  hint,
+			},
+			text: c.Body + "\n" + loc + " " + string(c.Severity) + " " + string(c.Status),
 		})
 	}
 	return docs
@@ -261,9 +410,11 @@ func (a *App) commandDocs() []paletteDoc {
 				key = spec
 			}
 		}
+		name := cmd.Name + " " + strings.Join(cmd.Aliases, " ")
 		docs = append(docs, paletteDoc{
-			item: components.PaletteItem{ID: "cmd:" + cmd.Name, Title: ":" + cmd.Name, Key: key, Hint: cmd.Desc},
-			text: cmd.Name + " " + strings.Join(cmd.Aliases, " ") + " " + cmd.Desc,
+			item:  components.PaletteItem{ID: "cmd:" + cmd.Name, Title: ":" + cmd.Name, Key: key, Hint: cmd.Desc},
+			text:  cmd.Desc,
+			fuzzy: strings.TrimSpace(name),
 		})
 	}
 	return docs
@@ -337,9 +488,33 @@ func (a *App) paletteSelected(id string) {
 		if cmd, ok := findCommand(strings.TrimPrefix(id, "cmd:")); ok {
 			a.runCommand(cmd, nil)
 		}
+	case strings.HasPrefix(id, "comment:"):
+		var cid int
+		if _, err := fmt.Sscanf(strings.TrimPrefix(id, "comment:"), "%d", &cid); err == nil {
+			a.jumpToComment(cid)
+		}
 	case strings.HasPrefix(id, "line:"):
 		a.runCommandLine(strings.TrimPrefix(id, "line:"))
 	}
+}
+
+func (a *App) jumpToComment(id int) {
+	if a.review == nil {
+		a.footer.SetNotice("no comments", true)
+		return
+	}
+	for i, c := range a.review.Comments {
+		if c.ID != id {
+			continue
+		}
+		if !a.reviewMode.Load() && !a.lineMode.Load() {
+			a.toggleReviewMode()
+		}
+		a.reviewIndex = i
+		a.jumpComment(0)
+		return
+	}
+	a.footer.SetNotice(fmt.Sprintf("comment #%d not found", id), true)
 }
 
 func (a *App) selectFileByPath(path string) {

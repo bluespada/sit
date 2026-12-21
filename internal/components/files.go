@@ -68,6 +68,8 @@ func NewFiles(layout *state.Layout, onSelect func()) *Files {
 
 func (f *Files) Changes() []git.Change { return f.state.Changes.Get() }
 
+func (f *Files) ChangesVersion() uint64 { return f.state.Changes.Version() }
+
 func (f *Files) ChangesStore() *ranch.Store[[]git.Change] { return f.state.Changes }
 
 func (f *Files) CollapsedStore() *ranch.Store[map[string]bool] { return f.state.Collapsed }

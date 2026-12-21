@@ -89,6 +89,10 @@ func (p *Preview) Offset() int { return p.state.ScrollPos.Get() }
 
 func (p *Preview) Lines() []DiffLine { return p.state.Lines.Get() }
 
+func (p *Preview) LinesVersion() uint64 { return p.state.Lines.Version() }
+
+func (p *Preview) CommentsVersion() uint64 { return p.state.Comments.Version() }
+
 func (p *Preview) Image() string { return p.state.Image.Get() }
 
 func (p *Preview) SetImage(title, data string) {

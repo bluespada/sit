@@ -1607,6 +1607,78 @@ func TestQuickOpenShouldJumpToHunkInReviewMode(t *testing.T) {
 	}
 }
 
+func TestQuickOpenShouldSearchHunkContents(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	app := mustNewApp(t, repo)
+
+	docs := app.quickDocs()
+	found := false
+	for _, d := range docs {
+		if strings.HasPrefix(d.item.ID, "hunk:") && strings.Contains(d.text, "two") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("hunk docs missing content: %+v", docs)
+	}
+	got := app.quickOpenItems("two")
+	if len(got) != 1 || got[0].Key != "hunk" {
+		t.Fatalf("quickOpenItems(two) = %+v, want one hunk", got)
+	}
+	app.paletteSelected(got[0].ID)
+	if !app.reviewMode.Load() {
+		t.Fatal("jumping to a hunk should enter review mode")
+	}
+	lines := app.preview.Lines()
+	cur := app.preview.CursorLine()
+	if cur < 0 || cur >= len(lines) || lines[cur].Kind == components.LineHunk || lines[cur].Kind == components.LinePlain {
+		t.Fatalf("cursor = %d, want a diff line in the hunk", cur)
+	}
+}
+
+func TestQuickOpenShouldJumpToComment(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	app := mustNewApp(t, repo)
+	app.review = &review.Review{
+		Repo: "sit",
+		Comments: []review.Comment{{
+			ID: 1, Path: "a.go", Side: 'R', Line: 2, End: 2, Severity: review.Major, Status: review.Open, Body: "worker leaks",
+		}},
+	}
+	got := app.quickOpenItems("leaks")
+	if len(got) != 1 || got[0].ID != "comment:1" {
+		t.Fatalf("quickOpenItems(leaks) = %+v, want comment:1", got)
+	}
+	app.paletteSelected(got[0].ID)
+	if !app.reviewMode.Load() {
+		t.Fatal("jumping to a comment should enter review mode")
+	}
+	lines := app.preview.Lines()
+	cur := app.preview.CursorLine()
+	if cur < 0 || cur >= len(lines) || lines[cur].New != 2 {
+		t.Fatalf("cursor = %d, want the line anchored at 2", cur)
+	}
+}
+
+func TestQuickRankerShouldCacheAndFuzz(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	app := mustNewApp(t, repo)
+	first := app.quickRanker()
+	if second := app.quickRanker(); first != second {
+		t.Fatal("quick ranker should be cached until store versions change")
+	}
+	docs := []paletteDoc{{item: components.PaletteItem{ID: "path", Title: "internal/app/palette.go"}, fuzzy: "internal/app/palette.go"}}
+	if got := newPaletteRanker(docs).rank("intpal", 5); len(got) != 1 || got[0].ID != "path" {
+		t.Fatalf("fuzzy path match = %+v, want path", got)
+	}
+	if got := newPaletteRanker(docs).rank("zzz", 5); len(got) != 0 {
+		t.Fatalf("fuzzy mismatch = %+v, want none", got)
+	}
+}
+
 func TestCommandPaletteShouldRunSelectedCommand(t *testing.T) {
 	repo := newFakeRepo()
 	app := mustNewApp(t, repo)
