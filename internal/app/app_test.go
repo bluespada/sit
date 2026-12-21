@@ -88,7 +88,10 @@ func (f *fakeRepo) Branches() ([]git.Branch, error) { return f.branches, nil }
 
 func (f *fakeRepo) Worktrees() ([]git.Worktree, error) { return f.worktrees, nil }
 
-func (f *fakeRepo) WorktreeAdd(path, branch string, create bool) error {
+func (f *fakeRepo) WorktreeAdd(path, branch string, create bool, base string) error {
+	if base != "" {
+		return f.recordAction(fmt.Sprintf("worktreeadd %s %s %t %s", path, branch, create, base))
+	}
 	return f.recordAction(fmt.Sprintf("worktreeadd %s %s %t", path, branch, create))
 }
 
@@ -251,6 +254,9 @@ func (f *fakeRepo) recordAction(call string) error {
 }
 
 func (f *fakeRepo) CreateBranch(name string) error { return f.recordAction("create " + name) }
+func (f *fakeRepo) CreateBranchAt(name, base string) error {
+	return f.recordAction("createat " + name + " " + base)
+}
 func (f *fakeRepo) RenameBranch(old, name string) error {
 	return f.recordAction("rename " + old + " " + name)
 }
@@ -258,10 +264,16 @@ func (f *fakeRepo) DeleteBranch(name string) error { return f.recordAction("dele
 func (f *fakeRepo) Merge(name string) error        { return f.recordAction("merge " + name) }
 func (f *fakeRepo) Fetch() error                   { return f.recordAction("fetch") }
 func (f *fakeRepo) Pull() error                    { return f.recordAction("pull") }
-func (f *fakeRepo) Push() error                    { return f.recordAction("push") }
-func (f *fakeRepo) Root() string                   { return f.root }
-func (f *fakeRepo) GitDir() (string, error)        { return f.gitDir, f.actionErr }
-func (f *fakeRepo) Conflicts() ([]string, error)   { return f.conflicts, f.actionErr }
+func (f *fakeRepo) PullArgs(args ...string) error {
+	return f.recordAction("pullargs " + strings.Join(args, " "))
+}
+func (f *fakeRepo) Push() error { return f.recordAction("push") }
+func (f *fakeRepo) PushArgs(args ...string) error {
+	return f.recordAction("pushargs " + strings.Join(args, " "))
+}
+func (f *fakeRepo) Root() string                 { return f.root }
+func (f *fakeRepo) GitDir() (string, error)      { return f.gitDir, f.actionErr }
+func (f *fakeRepo) Conflicts() ([]string, error) { return f.conflicts, f.actionErr }
 func (f *fakeRepo) Reflog(limit int) ([]git.ReflogEntry, error) {
 	return f.reflog, f.actionErr
 }
@@ -1190,6 +1202,7 @@ func TestBranchMenuShouldCreateBranchFromPrompt(t *testing.T) {
 	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
 	defer h.Close()
 
+	h.Key('2')
 	h.Key('b')
 	h.Key(ranch.KeyEnter)
 	h.Type("feat")
@@ -1354,6 +1367,357 @@ func TestReviewModeShouldAddCommentAndSaveFile(t *testing.T) {
 	}
 }
 
+func TestNewAsyncShouldDeferRepositoryLoadUntilStart(t *testing.T) {
+	repo := newFakeRepo()
+	app, err := NewAsync(repo, "demo")
+	if err != nil {
+		t.Fatalf("NewAsync: %v", err)
+	}
+	if len(app.files.Changes()) != 0 {
+		t.Fatalf("changes = %d, want none before Start", len(app.files.Changes()))
+	}
+	if got := app.footer.Notice().Text; got != loadingNotice {
+		t.Fatalf("notice = %q, want loading", got)
+	}
+	app.EnableAsync()
+	defer app.OnUnmount()
+	app.Start()
+	app.sync()
+	if len(app.files.Changes()) == 0 {
+		t.Fatal("changes not loaded after Start")
+	}
+	if got := app.footer.Notice().Text; got == loadingNotice {
+		t.Fatal("loading notice should be cleared after load")
+	}
+}
+
+func TestOnMountShouldStartWatcherInBackground(t *testing.T) {
+	repo := newFakeRepo()
+	repo.root = t.TempDir()
+	repo.gitDir = t.TempDir()
+	app := mustNewApp(t, repo)
+	app.EnableAsync()
+	defer app.OnUnmount()
+
+	app.OnMount()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		app.watchMu.Lock()
+		w := app.watcher
+		app.watchMu.Unlock()
+		if w != nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("watcher did not start after OnMount")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestCreateInFilesShouldStageAll(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+
+	press(t, app, 'a')
+	app.sync()
+
+	if !repo.hasCall("stage b.go") || !repo.hasCall("stage new.txt") {
+		t.Fatalf("calls = %q, want stage b.go and new.txt", repo.calls)
+	}
+	for _, call := range repo.calls {
+		if strings.HasPrefix(call, "create") {
+			t.Fatalf("calls = %q, files a must not create a branch", repo.calls)
+		}
+	}
+}
+
+func TestCreateInCommitsShouldBranchAtSelectedCommit(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	h.Key('3')
+	h.Key('a')
+	waitText(t, h, "New branch at c1")
+	h.Type("fix")
+	h.Key(ranch.KeyEnter)
+	waitCall(t, h, repo, "createat fix c1")
+}
+
+func TestCreateInFilesShouldShowStageAllHint(t *testing.T) {
+	app := mustNewApp(t, newFakeRepo())
+	press(t, app, '1')
+	hints := strings.Join(app.footer.HintsList(), " | ")
+	if !strings.Contains(hints, "a stage all") {
+		t.Fatalf("files hints = %q, want a stage all", hints)
+	}
+	press(t, app, '2')
+	hints = strings.Join(app.footer.HintsList(), " | ")
+	if !strings.Contains(hints, "a create branch/worktree") {
+		t.Fatalf("branches hints = %q, want a create branch/worktree", hints)
+	}
+}
+
+func TestPanelScopedKeysShouldOnlyWorkInTheirPanel(t *testing.T) {
+	app := mustNewApp(t, newFakeRepo())
+
+	press(t, app, '1')
+	for _, code := range []ranch.KeyCode{'b', '/'} {
+		if app.OnKey(ranch.Key{Code: code}) {
+			t.Fatalf("files: key %q should be unhandled", code)
+		}
+	}
+	press(t, app, '2')
+	for _, code := range []ranch.KeyCode{'x', '/', 'l'} {
+		if app.OnKey(ranch.Key{Code: code}) {
+			t.Fatalf("branches: key %q should be unhandled", code)
+		}
+	}
+	press(t, app, '3')
+	for _, code := range []ranch.KeyCode{'d', 'x', 'l', 'b'} {
+		if app.OnKey(ranch.Key{Code: code}) {
+			t.Fatalf("commits: key %q should be unhandled", code)
+		}
+	}
+	if !app.OnKey(ranch.Key{Code: '/'}) {
+		t.Fatal("commits: / should open the filter")
+	}
+}
+
+func TestCreateInCommitsShouldOfferBranchOnly(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	h.Key('3')
+	h.Key('a')
+	waitText(t, h, "New branch at c1")
+	if strings.Contains(h.Text(), "Kind") {
+		t.Fatalf("commit create popup should be branch only:\n%s", h.Text())
+	}
+	h.Key(ranch.KeyEnter)
+	waitText(t, h, "name is required")
+}
+
+func TestCommandLineShouldStayGlobalInEveryPanel(t *testing.T) {
+	app := mustNewApp(t, newFakeRepo())
+	for _, code := range []ranch.KeyCode{'1', '2', '3'} {
+		press(t, app, code)
+		if !app.OnKey(ranch.Key{Code: ':'}) {
+			t.Fatalf("panel %q: : should open the command line", code)
+		}
+		if !app.cmdline.Active.Get() {
+			t.Fatalf("panel %q: command line should be active", code)
+		}
+		press(t, app, ranch.KeyEsc)
+	}
+}
+
+func TestCommandLineShouldOpenWithColonAndComplete(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	h.Key(':')
+	waitText(t, h, "type a command")
+	h.Type("push")
+	waitText(t, h, ":push -u")
+	h.Key(ranch.KeyTab)
+	waitUntil(t, h, func() bool { return app.cmdline.QueryText() == "push -u" }, "completed option")
+	h.Key(ranch.KeyEsc)
+	waitUntil(t, h, func() bool { return !app.cmdline.Active.Get() }, "cmdline closed")
+}
+
+func TestCommandLineShouldRunAtFooter(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	h.Key(':')
+	waitText(t, h, "type a command")
+	if !strings.Contains(h.Text(), "Files ·") {
+		t.Fatalf("command line should keep the layout painted:\n%s", h.Text())
+	}
+	h.Type("fetch")
+	waitUntil(t, h, func() bool {
+		rows := strings.Split(strings.TrimRight(h.Text(), "\n"), "\n")
+		last := rows[len(rows)-1]
+		return strings.Contains(last, ":fetch") || strings.Contains(last, ": fetch")
+	}, "command line on the footer row")
+	h.Key(ranch.KeyEnter)
+	waitCall(t, h, repo, "fetch")
+}
+
+func TestQuickOpenShouldJumpToSelectedFile(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	app.openQuickOpen("")
+	waitText(t, h, "Go to")
+	h.Type("b.go")
+	waitText(t, h, "b.go")
+	h.Key(ranch.KeyEnter)
+	waitUntil(t, h, func() bool {
+		sel, ok := app.files.Selection()
+		return ok && sel.Path == "b.go"
+	}, "b.go selected")
+}
+
+func TestQuickOpenShouldRunCommandAfterPrefix(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	app.openQuickOpen("")
+	waitText(t, h, "Go to")
+	h.Type(">fetch")
+	waitText(t, h, ":fetch")
+	h.Key(ranch.KeyEnter)
+	waitCall(t, h, repo, "fetch")
+}
+
+func TestQuickOpenShouldJumpToHunkInReviewMode(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	app.openQuickOpen("")
+	waitText(t, h, "Go to")
+	h.Type("hunk")
+	waitText(t, h, "@@")
+	h.Key(ranch.KeyEnter)
+	waitUntil(t, h, func() bool {
+		return app.reviewMode.Load() && app.preview.CursorLine() >= 0
+	}, "review mode with cursor")
+	lines := app.preview.Lines()
+	if cur := app.preview.CursorLine(); cur < 0 || cur >= len(lines) || lines[cur].Kind == components.LineHunk {
+		t.Fatalf("cursor = %d, want a diff line", cur)
+	}
+}
+
+func TestCommandPaletteShouldRunSelectedCommand(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	app.openCommandPalette()
+	waitText(t, h, "Commands")
+	h.Type("fetch")
+	waitText(t, h, ":fetch")
+	h.Key(ranch.KeyEnter)
+	waitCall(t, h, repo, "fetch")
+}
+
+func TestCommandLineShouldSetVerdict(t *testing.T) {
+	repo := newFakeRepo()
+	repo.gitDir = t.TempDir()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	app.openCommandLine("")
+	waitText(t, h, "type a command")
+	h.Type("greview approve")
+	waitText(t, h, "greview approve")
+	h.Key(ranch.KeyEnter)
+	waitUntil(t, h, func() bool {
+		return app.review != nil && app.review.Verdict == "approve"
+	}, "verdict set")
+}
+
+func TestCommandLineShouldPassFlags(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	app.openCommandLine("")
+	waitText(t, h, "type a command")
+	h.Type("gpush -u")
+	waitText(t, h, "gpush -u")
+	h.Key(ranch.KeyEnter)
+	waitCall(t, h, repo, "pushupstream main")
+
+	app.openCommandLine("")
+	waitText(t, h, "type a command")
+	h.Type("gpull --rebase")
+	waitText(t, h, "gpull --rebase")
+	h.Key(ranch.KeyEnter)
+	waitCall(t, h, repo, "pullargs --rebase")
+}
+
+func TestCommandLineShouldRejectUnknownCommand(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	app.openCommandLine("")
+	waitText(t, h, "type a command")
+	h.Type("nope")
+	waitText(t, h, "nope")
+	h.Key(ranch.KeyEnter)
+	waitText(t, h, "unknown command")
+}
+
+func TestPaletteShouldBeBoundToKeys(t *testing.T) {
+	km := buildKeymap(nil)
+	cases := []struct {
+		key  ranch.Key
+		want string
+	}{
+		{ranch.Key{Code: 'p', Mods: ranch.ModCtrl}, "quick_open"},
+		{ranch.Key{Code: 'p', Mods: ranch.ModCtrl | ranch.ModShift}, "command_palette"},
+		{ranch.Key{Code: ':'}, "command_line"},
+	}
+	for _, tc := range cases {
+		if got := km.table[keySig(tc.key)]; got != tc.want {
+			t.Fatalf("binding %v = %q, want %q", tc.key, got, tc.want)
+		}
+	}
+}
+
+func TestRankDocsShouldPreferPrefixAndBM25(t *testing.T) {
+	docs := []paletteDoc{
+		{item: components.PaletteItem{ID: "1", Title: "internal/app/review.go"}, text: "file internal/app/review.go"},
+		{item: components.PaletteItem{ID: "2", Title: "review.go"}, text: "file review.go"},
+	}
+	got := rankDocs(docs, "review", 5)
+	if len(got) != 2 || got[0].ID != "2" {
+		t.Fatalf("ranked = %+v, want review.go first", got)
+	}
+
+	docs = []paletteDoc{
+		{item: components.PaletteItem{ID: "a", Title: "push"}, text: "push push push remote"},
+		{item: components.PaletteItem{ID: "b", Title: "push"}, text: "push"},
+	}
+	got = rankDocs(docs, "push", 5)
+	if len(got) != 2 || got[0].ID != "a" {
+		t.Fatalf("ranked = %+v, want higher tf first", got)
+	}
+}
+
+func TestCommandRegistryShouldCoverCoreActions(t *testing.T) {
+	for _, name := range []string{"greview", "gpush", "gpull", "gfetch", "stage", "commit"} {
+		if _, ok := findCommand(name); !ok {
+			t.Fatalf("command %q missing", name)
+		}
+	}
+}
+
 func TestReviewEnterShouldPlaceCursorOnDiffLine(t *testing.T) {
 	repo := newFakeRepo()
 	repo.diffText = lineStageDiff
@@ -1417,7 +1781,9 @@ func TestReviewLShouldEnterReviewFromFiles(t *testing.T) {
 	}
 	press(t, app, 'h')
 	press(t, app, '2')
-	press(t, app, 'l')
+	if app.OnKey(ranch.Key{Code: 'l'}) {
+		t.Fatal("l outside the files panel should be unhandled")
+	}
 	if app.reviewMode.Load() {
 		t.Fatal("l outside the files panel should not enter review mode")
 	}
@@ -1607,6 +1973,7 @@ func TestCommitFilterShouldFilterCommitsBySubstring(t *testing.T) {
 	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
 	defer h.Close()
 
+	h.Key('3')
 	h.Key('/')
 	h.Type("second")
 	h.Key(ranch.KeyEnter)
@@ -2232,6 +2599,7 @@ func TestCreateActionShouldCreateBranch(t *testing.T) {
 	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
 	defer h.Close()
 
+	h.Key('2')
 	h.Key('a')
 	h.Type("feat")
 	h.Key(ranch.KeyEnter)
@@ -2269,7 +2637,7 @@ func waitUntil(t *testing.T, h *rentest.Handle, cond func() bool, msg string) {
 	deadline := time.Now().Add(2 * time.Second)
 	for !cond() {
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out: %s", msg)
+			t.Fatalf("timed out: %s\n%s", msg, h.Text())
 		}
 		h.Tick(time.Millisecond)
 	}
@@ -2293,6 +2661,7 @@ func TestCreateWorktreeShouldConfirmAndAdd(t *testing.T) {
 	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
 	defer h.Close()
 
+	h.Key('2')
 	h.Key('a')
 	h.Type("feat")
 	h.Key(ranch.KeyTab)
@@ -2315,6 +2684,7 @@ func TestCreateWorktreeShouldReuseExistingBranch(t *testing.T) {
 	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
 	defer h.Close()
 
+	h.Key('2')
 	h.Key('a')
 	h.Type("dev")
 	h.Key(ranch.KeyTab)
@@ -2382,6 +2752,7 @@ func TestBranchMenuShouldPruneWorktrees(t *testing.T) {
 	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
 	defer h.Close()
 
+	h.Key('2')
 	h.Key('b')
 	h.Key('j')
 	h.Key('j')

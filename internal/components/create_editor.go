@@ -14,6 +14,8 @@ type CreateDraft struct {
 
 type CreateEditor struct {
 	Dir        string
+	Base       string
+	BranchOnly bool
 	Name       *ranch.Store[string]
 	Kind       *ranch.Store[int]
 	Path       *ranch.Store[string]
@@ -48,6 +50,9 @@ func (c *CreateEditor) defaultPath(name string) string {
 }
 
 func (c *CreateEditor) fields() []int {
+	if c.BranchOnly {
+		return []int{0}
+	}
 	if c.Kind.Get() == 1 {
 		return []int{0, 1, 2}
 	}
@@ -69,6 +74,9 @@ func (c *CreateEditor) cycle(delta int) {
 }
 
 func (c *CreateEditor) toggleKind() {
+	if c.BranchOnly {
+		return
+	}
 	next := 1 - c.Kind.Get()
 	c.Kind.Set(next)
 	if next == 1 && !c.pathEdited {
@@ -86,7 +94,7 @@ func (c *CreateEditor) submit() {
 		c.Error.Set("name is required")
 		return
 	}
-	draft := CreateDraft{Name: name, Worktree: c.Kind.Get() == 1}
+	draft := CreateDraft{Name: name, Worktree: !c.BranchOnly && c.Kind.Get() == 1}
 	if draft.Worktree {
 		path := strings.TrimSpace(c.Path.Get())
 		if path == "" {
@@ -195,9 +203,11 @@ func (c *CreateEditor) Render() ranch.Element {
 				}
 			},
 		}),
-		field("Kind", focus == 1, kindRow),
 	}
-	if kind == 1 {
+	if !c.BranchOnly {
+		children = append(children, field("Kind", focus == 1, kindRow))
+	}
+	if kind == 1 && !c.BranchOnly {
 		children = append(children, field("Path", focus == 2, ranch.Input{
 			Style: ranch.InputStyle{
 				Color:       ranch.ColorWhite,
@@ -227,8 +237,14 @@ func (c *CreateEditor) Render() ranch.Element {
 		})
 	}
 	label := "Create · branch"
-	if kind == 1 {
+	if kind == 1 && !c.BranchOnly {
 		label = "Create · worktree"
+	}
+	if c.BranchOnly {
+		label = "New branch"
+	}
+	if c.Base != "" {
+		label += " at " + c.Base
 	}
 	return ranch.Box{
 		Style: ranch.BoxStyle{

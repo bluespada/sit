@@ -60,12 +60,13 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "sit:", err)
 		return 1
 	}
-	application, err := app.New(runner, filepath.Base(runner.Root()))
+	application, err := app.NewAsync(runner, filepath.Base(runner.Root()))
 	if err != nil {
 		fmt.Fprintln(stderr, "sit:", err)
 		return 1
 	}
 	application.EnableAsync()
+	application.Start()
 
 	mode := ranch.AltRenderer
 	if *inline {

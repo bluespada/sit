@@ -53,6 +53,9 @@ var defaultBindings = []keyBinding{
 	{"redo", []string{"shift+z"}},
 	{"conflicts", []string{"m", "ctrl+s m"}},
 	{"filter", []string{"/"}},
+	{"quick_open", []string{"ctrl+p"}},
+	{"command_palette", []string{"ctrl+shift+p"}},
+	{"command_line", []string{":"}},
 	{"sidebar_shrink", []string{"["}},
 	{"sidebar_grow", []string{"]"}},
 	{"expand_panel", []string{"z"}},
@@ -64,47 +67,50 @@ var defaultBindings = []keyBinding{
 }
 
 var actionLabels = map[string]string{
-	"down":           "move down",
-	"up":             "move up",
-	"top":            "first",
-	"bottom":         "last",
-	"panel_next":     "next panel",
-	"panel_prev":     "previous panel",
-	"focus_files":    "files",
-	"focus_branches": "branches",
-	"focus_commits":  "commits",
-	"stage":          "stage",
-	"commit":         "commit",
-	"enter":          "open",
-	"escape":         "cancel",
-	"quit":           "quit",
-	"refresh":        "refresh",
-	"discard":        "discard",
-	"mark":           "mark",
-	"branch_menu":    "branches",
-	"create":         "create branch/worktree",
-	"delete_branch":  "delete branch",
-	"fetch":          "fetch",
-	"push":           "push",
-	"pull":           "pull",
-	"stash":          "stash",
-	"line_mode":      "line staging",
-	"review_mode":    "review",
-	"review_file":    "review file",
-	"reset_review":   "reset review (file/folder/all)",
-	"amend":          "amend",
-	"undo":           "undo commit",
-	"redo":           "redo",
-	"conflicts":      "conflicts",
-	"filter":         "filter",
-	"sidebar_shrink": "sidebar narrower",
-	"sidebar_grow":   "sidebar wider",
-	"expand_panel":   "expand panel",
-	"help":           "help",
-	"preview_down":   "scroll diff down",
-	"preview_up":     "scroll diff up",
-	"range_down":     "mark range down",
-	"range_up":       "mark range up",
+	"down":            "move down",
+	"up":              "move up",
+	"top":             "first",
+	"bottom":          "last",
+	"panel_next":      "next panel",
+	"panel_prev":      "previous panel",
+	"focus_files":     "files",
+	"focus_branches":  "branches",
+	"focus_commits":   "commits",
+	"stage":           "stage",
+	"commit":          "commit",
+	"enter":           "open",
+	"escape":          "cancel",
+	"quit":            "quit",
+	"refresh":         "refresh",
+	"discard":         "discard",
+	"mark":            "mark",
+	"branch_menu":     "branches",
+	"create":          "create branch/worktree",
+	"delete_branch":   "delete branch",
+	"fetch":           "fetch",
+	"push":            "push",
+	"pull":            "pull",
+	"stash":           "stash",
+	"line_mode":       "line staging",
+	"review_mode":     "review",
+	"review_file":     "review file",
+	"reset_review":    "reset review (file/folder/all)",
+	"amend":           "amend",
+	"undo":            "undo commit",
+	"redo":            "redo",
+	"conflicts":       "conflicts",
+	"filter":          "filter",
+	"quick_open":      "go to file",
+	"command_palette": "commands",
+	"command_line":    "command",
+	"sidebar_shrink":  "sidebar narrower",
+	"sidebar_grow":    "sidebar wider",
+	"expand_panel":    "expand panel",
+	"help":            "help",
+	"preview_down":    "scroll diff down",
+	"preview_up":      "scroll diff up",
+	"range_down":      "mark range down",
+	"range_up":        "mark range up",
 }
 
 type keymap struct {
@@ -289,14 +295,17 @@ func keyCodeName(code ranch.KeyCode) string {
 	return string(rune(code))
 }
 
-func (km *keymap) hints(actions []string) []string {
+func (km *keymap) hints(actions []string, overrides map[string]string) []string {
 	out := make([]string, 0, len(actions))
 	for _, action := range actions {
 		spec, ok := km.primary[action]
 		if !ok {
 			continue
 		}
-		label := actionLabels[action]
+		label := overrides[action]
+		if label == "" {
+			label = actionLabels[action]
+		}
 		if label == "" {
 			label = action
 		}
@@ -393,6 +402,33 @@ func keyCode(name string) (ranch.KeyCode, bool) {
 	return 0, false
 }
 
+var actionPanels = map[string][]state.Focus{
+	"stage":         {state.FocusFiles, state.FocusBranches},
+	"discard":       {state.FocusFiles, state.FocusBranches},
+	"mark":          {state.FocusFiles},
+	"range_down":    {state.FocusFiles},
+	"range_up":      {state.FocusFiles},
+	"review_file":   {state.FocusFiles},
+	"reset_review":  {state.FocusFiles},
+	"delete_branch": {state.FocusBranches},
+	"branch_menu":   {state.FocusBranches},
+	"filter":        {state.FocusCommits},
+}
+
+func (a *App) actionAllowed(action string) bool {
+	panels, ok := actionPanels[action]
+	if !ok {
+		return true
+	}
+	focus := a.layout.Focus.Get()
+	for _, panel := range panels {
+		if panel == focus {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) runAction(action string) bool {
 	switch action {
 	case "down":
@@ -442,7 +478,7 @@ func (a *App) runAction(action string) bool {
 	case "branch_menu":
 		a.openBranchMenu()
 	case "create":
-		a.openCreateEditor(false)
+		a.contextCreate()
 	case "fetch":
 		a.fetch()
 	case "push":
@@ -473,6 +509,12 @@ func (a *App) runAction(action string) bool {
 		a.openConflicts()
 	case "filter":
 		a.startFilter()
+	case "quick_open":
+		a.openQuickOpen("")
+	case "command_palette":
+		a.openCommandPalette()
+	case "command_line":
+		a.openCommandLine("")
 	case "sidebar_shrink":
 		a.ResizeSidebar(-2)
 	case "sidebar_grow":

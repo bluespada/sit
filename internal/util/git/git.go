@@ -2,6 +2,7 @@ package git
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -84,6 +86,7 @@ type Runner struct {
 	root     string
 	run      func(args ...string) (string, error)
 	runInput func(input string, args ...string) (string, error)
+	runSlow  func(args ...string) (string, error)
 }
 
 func (r *Runner) Root() string { return r.root }
@@ -120,7 +123,17 @@ func open(dir string, run runFunc) (*Runner, error) {
 		runInput: func(input string, args ...string) (string, error) {
 			return runGitInput(root, input, args...)
 		},
+		runSlow: func(args ...string) (string, error) {
+			return runGitInputTimeout(root, "", gitSlowTimeout, args...)
+		},
 	}, nil
+}
+
+func (r *Runner) slow(args ...string) (string, error) {
+	if r.runSlow != nil {
+		return r.runSlow(args...)
+	}
+	return r.run(args...)
 }
 
 func runGit(dir string, args ...string) (string, error) {
@@ -128,13 +141,25 @@ func runGit(dir string, args ...string) (string, error) {
 }
 
 func gitEnv() []string {
-	return append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	return append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
 }
 
+const (
+	gitTimeout     = 30 * time.Second
+	gitSlowTimeout = 10 * time.Minute
+)
+
 func runGitInput(dir, input string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
+	return runGitInputTimeout(dir, input, gitTimeout, args...)
+}
+
+func runGitInputTimeout(dir, input string, timeout time.Duration, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = gitEnv()
+	cmd.WaitDelay = 2 * time.Second
 	if input != "" {
 		cmd.Stdin = strings.NewReader(input)
 	}
@@ -142,6 +167,9 @@ func runGitInput(dir, input string, args ...string) (string, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return "", fmt.Errorf("git %s: timed out after %s", strings.Join(args, " "), timeout)
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()
@@ -183,9 +211,12 @@ func (r *Runner) Worktrees() ([]Worktree, error) {
 	return parseWorktrees(out), nil
 }
 
-func (r *Runner) WorktreeAdd(path, branch string, create bool) error {
+func (r *Runner) WorktreeAdd(path, branch string, create bool, base string) error {
 	if create {
-		_, err := r.run("worktree", "add", "-b", branch, path, "HEAD")
+		if base == "" {
+			base = "HEAD"
+		}
+		_, err := r.run("worktree", "add", "-b", branch, path, base)
 		return err
 	}
 	_, err := r.run("worktree", "add", path, branch)
@@ -338,6 +369,11 @@ func (r *Runner) CreateBranch(name string) error {
 	return err
 }
 
+func (r *Runner) CreateBranchAt(name, base string) error {
+	_, err := r.run("switch", "-c", name, base)
+	return err
+}
+
 func (r *Runner) RenameBranch(old, name string) error {
 	_, err := r.run("branch", "-m", old, name)
 	return err
@@ -354,17 +390,27 @@ func (r *Runner) Merge(name string) error {
 }
 
 func (r *Runner) Fetch() error {
-	_, err := r.run("fetch")
+	_, err := r.slow("fetch")
 	return err
 }
 
 func (r *Runner) Pull() error {
-	_, err := r.run("pull")
+	_, err := r.slow("pull")
+	return err
+}
+
+func (r *Runner) PullArgs(args ...string) error {
+	_, err := r.slow(append([]string{"pull"}, args...)...)
 	return err
 }
 
 func (r *Runner) Push() error {
-	_, err := r.run("push")
+	_, err := r.slow("push")
+	return err
+}
+
+func (r *Runner) PushArgs(args ...string) error {
+	_, err := r.slow(append([]string{"push"}, args...)...)
 	return err
 }
 
@@ -405,7 +451,7 @@ func (r *Runner) StashShow(ref string) (string, error) {
 }
 
 func (r *Runner) PushUpstream(branch string) error {
-	_, err := r.run("push", "-u", "origin", branch)
+	_, err := r.slow("push", "-u", "origin", branch)
 	return err
 }
 

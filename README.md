@@ -51,6 +51,14 @@ A terminal UI for reviewing git changes and code, written in Go with
   commits, and review edits show up without pressing `r`.
 - Configurable theme colors and keybindings in `.git/sit.json`.
 - Fails fast with a clear message when `git` is missing from `PATH`.
+- Command line (`:`), quick go-to (`ctrl+p`) over changed files and preview
+  hunks, and a command palette (`ctrl+shift+p`), ranked by prefix tiers and a
+  BM25 index over the command and file corpora.
+- Draws its first frame immediately: repository state loads in the background
+  (`NewAsync` + `Start`), the fsnotify watcher starts off the UI goroutine, and
+  git commands time out (30 s for local reads, 10 min for fetch/pull/push) with
+  prompts disabled so a stuck hook or credential prompt cannot freeze the
+  TUI.
 
 ## Requirements
 
@@ -102,6 +110,7 @@ Files panel:
 
 - `space`: stage or unstage the selected file, every marked file when any are
   marked, or every change under a folder (or `/`) when a folder is selected.
+- `a`: stage all changes, or unstage all when everything is staged.
 - `enter`: collapse or expand the selected folder; on a file, enter review
   mode for the selected diff (alias `R`).
 - `l`: enter review mode for the selected file.
@@ -128,6 +137,11 @@ Every panel:
 - `Z`: redo the last undone reset (`git reset --soft` back to the saved hash).
 - `?`: open keybind help for the focused panel or mode.
 - `q` or `ctrl+c`: quit.
+- `ctrl+p`: go to file or hunk; type `>` to search commands instead.
+- `ctrl+shift+p`: command palette over every action with its key.
+- `:`: command line on the footer row (`:gpush -u`, `:gpull --rebase`,
+  `:greview approve`); suggestions show above it, `tab` completes, `up`/`down`
+  select, `enter` runs, `esc` cancels.
 - `esc`: cancel the commit input, clear marks, or dismiss a notice (and close
   the active popup).
 
@@ -152,6 +166,7 @@ checked out in another worktree.
 
 Commits panel:
 
+- `a`: create a new branch at the selected commit.
 - `enter`: commit actions menu for the selected commit: revert it
   (`git revert --no-edit`), or reset soft / mixed / hard to it, each behind a
   confirmation (hard warns that staged and working tree changes are lost).
@@ -216,6 +231,27 @@ have drifted.
 While any `blocker` comment is open, staging that file and committing are
 refused until it is resolved or marked `wontfix`.
 
+## Commands
+
+`:` opens the command line in the footer row (like vim) with a suggestion list
+drawn just above it — `tab` completes the selected command or option, `up`/
+`down` move the selection — `ctrl+p` opens a go-to over changed files and the
+preview's hunks (typing `>` searches commands there too), and `ctrl+shift+p`
+opens the command palette. Matching ranks prefix and substring tiers first and
+orders ties by a BM25 index (`internal/util/bm25`).
+
+- `:review [approve|request-changes|comment|none]` (alias `:greview`): enter
+  or leave review mode, or set the verdict directly.
+- `:push [-u] [-f]` (alias `:gpush`): push; `-u` sets upstream, `-f` pushes
+  with `--force-with-lease`.
+- `:pull [--rebase]` (alias `:gpull`): pull; `--rebase` runs `git pull --rebase`.
+- `:fetch` (alias `:gfetch`): fetch from the remote.
+- Every keymap action has a command name: `:commit`, `:amend`, `:stage`,
+  `:discard`, `:branch`, `:create`, `:stash`, `:conflicts`, `:undo`, `:redo`,
+  `:refresh`, `:filter`, `:line`, `:review-file`, `:reset-review`, `:expand`,
+  `:files`, `:branches`, `:commits`, `:help`, `:quit`, `:sidebar-narrow`,
+  `:sidebar-wide`.
+
 ## Config
 
 `.git/sit.json` is read at startup when present:
@@ -258,6 +294,7 @@ Key overrides replace an action's default keys. Actions: `down`, `up`, `top`,
 `focus_commits`, `stage`, `commit`, `enter`, `escape`, `quit`, `refresh`,
 `discard`, `mark`, `branch_menu`, `create`, `fetch`, `push`, `pull`, `stash`,
 `line_mode`, `review_mode`, `amend`, `undo`, `conflicts`, `filter`,
+`quick_open`, `command_palette`, `command_line`,
 `sidebar_shrink`, `sidebar_grow`, `expand_panel`, `help`, `preview_down`,
 `preview_up`, `range_down`, `range_up`. Key specs use a single rune or a name
 (`enter`, `esc`, `tab`, `space`, `up`, `down`, `left`, `right`, `home`, `end`,

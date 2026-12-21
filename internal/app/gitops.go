@@ -93,7 +93,7 @@ func (a *App) openBranchMenu() {
 		},
 	}, {
 		label: "Create worktree…",
-		run:   func() { a.openCreateEditor(true) },
+		run:   func() { a.openCreateEditor(true, "") },
 	}}
 	if selected != "" {
 		choices = append(choices, menuChoice{

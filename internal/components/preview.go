@@ -220,6 +220,19 @@ func (p *Preview) JumpCursor(top bool) {
 	p.ensureVisible(cur)
 }
 
+func (p *Preview) SelectNearest(idx int) {
+	if idx < 0 || len(p.state.Lines.Get()) == 0 {
+		return
+	}
+	if next := p.nearestSelectable(idx, 1); next >= 0 {
+		p.SetCursor(next)
+		return
+	}
+	if prev := p.nearestSelectable(idx, -1); prev >= 0 {
+		p.SetCursor(prev)
+	}
+}
+
 func (p *Preview) SetCursor(idx int) {
 	n := len(p.state.Lines.Get())
 	if n == 0 {

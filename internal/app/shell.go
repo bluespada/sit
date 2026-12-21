@@ -26,7 +26,17 @@ func (a *App) Render() ranch.Element {
 		a.layout.Height.Set(height)
 	}
 	sidebarWidth := components.SidebarWidth(width, a.layout.SidebarWidth.Use())
-	bodyH := max(height-2, 3)
+	cmdActive := a.cmdline.Active.Use()
+	sugWidth := min(width, 72)
+	var sugBox ranch.Element
+	sugHeight := 0
+	if cmdActive {
+		if box, boxH, ok := a.cmdline.Suggestions(sugWidth, 8); ok {
+			sugBox = box
+			sugHeight = boxH
+		}
+	}
+	bodyH := max(height-2-sugHeight, 3)
 	changes := a.files.ChangesStore().Use()
 	branches := a.branches.ItemsStore().Use()
 	commits := a.commits.ItemsStore().Use()
@@ -87,13 +97,22 @@ func (a *App) Render() ranch.Element {
 			Children: []ranch.Element{sidebar, ranch.Mount(a.preview)},
 		}
 	}
+	children := []ranch.Element{ranch.Mount(a.header), body}
+	if sugBox != nil {
+		children = append(children, sugBox)
+	}
+	if cmdActive {
+		children = append(children, a.cmdline.Render(width))
+	} else {
+		children = append(children, ranch.Mount(a.footer))
+	}
 	return ranch.Box{
 		Style: ranch.BoxStyle{
 			Flex:   ranch.StyleFlexCol,
 			Width:  width,
 			Height: height,
 		},
-		Children: []ranch.Element{ranch.Mount(a.header), body, ranch.Mount(a.footer)},
+		Children: children,
 	}
 }
 
@@ -147,6 +166,17 @@ func (a *App) OnMount() {
 	if a.jobs == nil {
 		return
 	}
+	a.watchMu.Lock()
+	if a.watchStart || a.unmounted {
+		a.watchMu.Unlock()
+		return
+	}
+	a.watchStart = true
+	a.watchMu.Unlock()
+	go a.startWatch()
+}
+
+func (a *App) startWatch() {
 	if wr, ok := a.repo.(watchRepo); ok {
 		gitDir, err := wr.GitDir()
 		if err == nil {
@@ -157,15 +187,30 @@ func (a *App) OnMount() {
 				})
 			})
 			if err == nil {
+				a.watchMu.Lock()
+				if a.unmounted {
+					a.watchMu.Unlock()
+					_ = w.Close()
+					return
+				}
 				a.watcher = w
+				a.watchMu.Unlock()
 				return
 			}
 		}
 	}
-	if a.tickerStop != nil {
+	a.startTicker()
+}
+
+func (a *App) startTicker() {
+	a.watchMu.Lock()
+	if a.unmounted || a.tickerStop != nil {
+		a.watchMu.Unlock()
 		return
 	}
-	a.tickerStop = make(chan struct{})
+	stop := make(chan struct{})
+	a.tickerStop = stop
+	a.watchMu.Unlock()
 	go func() {
 		ticker := time.NewTicker(refreshInterval)
 		defer ticker.Stop()
@@ -173,7 +218,7 @@ func (a *App) OnMount() {
 			select {
 			case <-ticker.C:
 				a.run(func() { a.refreshCore() })
-			case <-a.tickerStop:
+			case <-stop:
 				return
 			}
 		}
@@ -181,14 +226,20 @@ func (a *App) OnMount() {
 }
 
 func (a *App) OnUnmount() {
-	if a.watcher != nil {
-		_ = a.watcher.Close()
+	a.watchMu.Lock()
+	a.unmounted = true
+	w := a.watcher
+	a.watcher = nil
+	tickerStop := a.tickerStop
+	a.watchMu.Unlock()
+	if w != nil {
+		_ = w.Close()
 	}
-	if a.tickerStop != nil {
+	if tickerStop != nil {
 		select {
-		case <-a.tickerStop:
+		case <-tickerStop:
 		default:
-			close(a.tickerStop)
+			close(tickerStop)
 		}
 	}
 	if a.stop != nil {

@@ -29,7 +29,7 @@ type Repo interface {
 	Head() (string, error)
 	Branches() ([]git.Branch, error)
 	Worktrees() ([]git.Worktree, error)
-	WorktreeAdd(path, branch string, create bool) error
+	WorktreeAdd(path, branch string, create bool, base string) error
 	WorktreeRemove(path string, force bool) error
 	WorktreePrune() error
 	Log(limit int) ([]git.Commit, error)
@@ -46,12 +46,15 @@ type Repo interface {
 	Commit(message string) error
 	Checkout(name string) error
 	CreateBranch(name string) error
+	CreateBranchAt(name, base string) error
 	RenameBranch(old, name string) error
 	DeleteBranch(name string) error
 	Merge(name string) error
 	Fetch() error
 	Pull() error
+	PullArgs(args ...string) error
 	Push() error
+	PushArgs(args ...string) error
 	StashList() ([]git.Stash, error)
 	StashPush(message string) error
 	StashPop(ref string) error
@@ -85,6 +88,7 @@ type App struct {
 	preview  *components.Preview
 	footer   *components.Footer
 	menu     *components.Menu
+	cmdline  *components.CommandLine
 
 	previewSeq   atomic.Uint64
 	previewStop  func()
@@ -97,6 +101,9 @@ type App struct {
 	worktreeDir  string
 	jobs         chan func()
 	stop         chan struct{}
+	watchMu      sync.Mutex
+	watchStart   bool
+	unmounted    bool
 	tickerStop   chan struct{}
 	watcher      *watch.Watcher
 	out          io.Writer
@@ -104,6 +111,7 @@ type App struct {
 	commitFilter string
 	review       *review.Review
 	reviewPath   string
+	gitDir       string
 	reviewSaved  string
 	reviewIndex  int
 	keys         *keymap
@@ -114,6 +122,14 @@ type App struct {
 }
 
 func New(repo Repo, repoName string) (*App, error) {
+	return newApp(repo, repoName, true)
+}
+
+func NewAsync(repo Repo, repoName string) (*App, error) {
+	return newApp(repo, repoName, false)
+}
+
+func newApp(repo Repo, repoName string, eager bool) (*App, error) {
 	a := &App{repo: repo, repoName: repoName, layout: state.NewLayout(), out: os.Stdout}
 	a.previewAfter = func(d time.Duration, fn func()) func() {
 		timer := time.AfterFunc(d, fn)
@@ -128,10 +144,12 @@ func New(repo Repo, repoName string) (*App, error) {
 	a.preview = components.NewPreview(a.layout)
 	a.footer = components.NewFooter(a.layout, a.SetDraft, a.toggleHelp)
 	a.menu = components.NewMenu()
+	a.cmdline = components.NewCommandLine(a.commandLineItems)
 	a.reviewIndex = -1
 	a.keys = buildKeymap(nil)
 
 	gitDir, _ := a.repo.GitDir()
+	a.gitDir = gitDir
 	cfg, cfgErr := config.Load(gitDir)
 	components.ApplyTheme(cfg.Theme)
 	components.SetCommitGraphStyle(cfg.Graph)
@@ -139,7 +157,9 @@ func New(repo Repo, repoName string) (*App, error) {
 	a.keys = buildKeymapWithLeader(cfg.Keys, cfg.Leader)
 
 	loadErr := a.loadReview()
-	a.refreshCore()
+	if eager {
+		a.refreshCore()
+	}
 	a.refreshHints()
 	if loadErr != nil {
 		a.footer.SetNotice("review: "+loadErr.Error(), true)
@@ -147,7 +167,22 @@ func New(repo Repo, repoName string) (*App, error) {
 	if cfgErr != nil {
 		a.footer.SetNotice("config: "+cfgErr.Error(), true)
 	}
+	if !eager {
+		a.footer.SetNotice(loadingNotice, false)
+	}
 	return a, nil
+}
+
+const loadingNotice = "loading repository…"
+
+func (a *App) Start() {
+	a.run(func() {
+		if a.footer.Notice().Text == loadingNotice {
+			a.footer.ClearNotice()
+		}
+		a.refreshCore()
+		a.refreshHints()
+	})
 }
 
 func (a *App) run(fn func()) {
@@ -1051,6 +1086,9 @@ func (a *App) applyLineDiscard() {
 }
 
 func (a *App) OnKey(key ranch.Key) bool {
+	if a.cmdline.Active.Get() {
+		return a.cmdlineKey(key)
+	}
 	if a.branchView.Get() {
 		return a.branchViewKey(key)
 	}
@@ -1071,6 +1109,9 @@ func (a *App) OnKey(key ranch.Key) bool {
 		next := a.pending + " " + keySig(key)
 		if action, ok := a.keys.table[next]; ok {
 			a.clearPending()
+			if !a.actionAllowed(action) {
+				return false
+			}
 			return a.runAction(action)
 		}
 		if a.keys.prefixes[next] {
@@ -1092,6 +1133,9 @@ func (a *App) OnKey(key ranch.Key) bool {
 	if !ok {
 		return false
 	}
+	if !a.actionAllowed(action) {
+		return false
+	}
 	return a.runAction(action)
 }
 
@@ -1105,12 +1149,16 @@ func (a *App) toggleExpand() {
 }
 
 func (a *App) refreshHints() {
-	actions := []string{"stage", "discard", "commit", "mark", "review_file", "help"}
+	actions := []string{"stage", "create", "discard", "commit", "mark", "review_file", "help"}
+	var overrides map[string]string
+	if a.layout.Focus.Get() == state.FocusFiles {
+		overrides = map[string]string{"create": "stage all"}
+	}
 	switch a.layout.Focus.Get() {
 	case state.FocusBranches:
 		actions = []string{"enter", "create", "delete_branch", "branch_menu", "fetch", "help"}
 	case state.FocusCommits:
-		actions = []string{"enter", "undo", "redo", "filter", "help"}
+		actions = []string{"enter", "create", "undo", "redo", "filter", "help"}
 	}
 	if a.branchView.Get() {
 		a.footer.SetHints([]string{"j/k move", "enter checkout", "a create", "d delete", "b menu", "/ filter", "esc back"})
@@ -1124,7 +1172,7 @@ func (a *App) refreshHints() {
 		a.footer.SetHints([]string{"c comment", "t severity", "r status", "n/p next", "V verdict", "i summary", "e export", "y copy", "w save", "esc/h exit"})
 		return
 	}
-	a.footer.SetHints(a.keys.hints(actions))
+	a.footer.SetHints(a.keys.hints(actions, overrides))
 }
 
 func firstLine(text string) string {

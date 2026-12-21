@@ -31,8 +31,15 @@ func (a *App) openBlockersForMarked(marked []git.Change) int {
 
 func (a *App) loadReview() error {
 	a.review = &review.Review{Repo: a.repoName}
-	gitDir, err := a.repo.GitDir()
-	if err != nil || gitDir == "" {
+	gitDir := a.gitDir
+	if gitDir == "" {
+		var err error
+		gitDir, err = a.repo.GitDir()
+		if err != nil {
+			return nil
+		}
+	}
+	if gitDir == "" {
 		return nil
 	}
 	a.reviewPath = filepath.Join(gitDir, "review.sit")

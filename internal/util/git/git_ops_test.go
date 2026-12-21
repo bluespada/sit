@@ -21,6 +21,32 @@ func TestGitEnvShouldDisableOptionalLocks(t *testing.T) {
 	}
 }
 
+func TestGitEnvShouldDisableTerminalPrompt(t *testing.T) {
+	found := false
+	for _, entry := range gitEnv() {
+		if entry == "GIT_TERMINAL_PROMPT=0" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("gitEnv must set GIT_TERMINAL_PROMPT=0 so git never blocks on a prompt")
+	}
+}
+
+func TestRunGitShouldTimeOut(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	start := time.Now()
+	_, err := runGitInputTimeout(t.TempDir(), "", 100*time.Millisecond, "-c", "alias.hang=!sleep 5", "hang")
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("err = %v, want timeout", err)
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("timed out slowly: %v", time.Since(start))
+	}
+}
+
 func TestStatusShouldNotModifyGitDir(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
@@ -145,6 +171,7 @@ func TestOpsShouldPassExpectedArgs(t *testing.T) {
 		want string
 	}{
 		{"create", func(r *Runner) error { return r.CreateBranch("feat") }, "switch -c feat"},
+		{"create-at", func(r *Runner) error { return r.CreateBranchAt("feat", "abc1234") }, "switch -c feat abc1234"},
 		{"rename", func(r *Runner) error { return r.RenameBranch("old", "new") }, "branch -m old new"},
 		{"delete", func(r *Runner) error { return r.DeleteBranch("dev") }, "branch -D dev"},
 		{"merge", func(r *Runner) error { return r.Merge("dev") }, "merge --no-edit dev"},
@@ -162,8 +189,9 @@ func TestOpsShouldPassExpectedArgs(t *testing.T) {
 		{"amend", func(r *Runner) error { return r.AmendCommit("msg") }, "commit --amend -m msg"},
 		{"stashpop", func(r *Runner) error { return r.StashPop("stash@{0}") }, "stash pop stash@{0}"},
 		{"stashdrop", func(r *Runner) error { return r.StashDrop("stash@{0}") }, "stash drop stash@{0}"},
-		{"worktree-add-new", func(r *Runner) error { return r.WorktreeAdd("/wt", "feat", true) }, "worktree add -b feat /wt HEAD"},
-		{"worktree-add-existing", func(r *Runner) error { return r.WorktreeAdd("/wt", "feat", false) }, "worktree add /wt feat"},
+		{"worktree-add-new", func(r *Runner) error { return r.WorktreeAdd("/wt", "feat", true, "") }, "worktree add -b feat /wt HEAD"},
+		{"worktree-add-at", func(r *Runner) error { return r.WorktreeAdd("/wt", "feat", true, "abc1234") }, "worktree add -b feat /wt abc1234"},
+		{"worktree-add-existing", func(r *Runner) error { return r.WorktreeAdd("/wt", "feat", false, "") }, "worktree add /wt feat"},
 		{"worktree-remove", func(r *Runner) error { return r.WorktreeRemove("/wt", false) }, "worktree remove /wt"},
 		{"worktree-remove-force", func(r *Runner) error { return r.WorktreeRemove("/wt", true) }, "worktree remove --force /wt"},
 		{"worktree-prune", func(r *Runner) error { return r.WorktreePrune() }, "worktree prune"},

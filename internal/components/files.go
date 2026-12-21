@@ -112,6 +112,15 @@ func (f *Files) Selection() (FileSelection, bool) {
 	return FileSelection{}, false
 }
 
+func (f *Files) IndexByPath(path string) int {
+	for i, row := range f.rows() {
+		if row.kind == rowFile && row.path == path {
+			return i
+		}
+	}
+	return -1
+}
+
 func (f *Files) Selected() (git.Change, bool) {
 	selection, ok := f.Selection()
 	if !ok || selection.Dir {

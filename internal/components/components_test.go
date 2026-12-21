@@ -572,6 +572,54 @@ func TestFilesRowsShouldCacheBetweenRenders(t *testing.T) {
 	}
 }
 
+func TestPaletteShouldRenderItemsAndSelect(t *testing.T) {
+	items := []PaletteItem{{ID: "a", Title: "alpha", Hint: "first"}, {ID: "b", Title: "beta", Key: "ctrl+p", Hint: "second"}}
+	palette := NewPalette("Go to", "search", "", func(string) []PaletteItem { return items })
+	got := rendered(palette.Render())
+	for _, want := range []string{"alpha", "first", "beta", "ctrl+p", "second"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("palette missing %q:\n%s", want, got)
+		}
+	}
+	palette.OnKey(ranch.Key{Code: ranch.KeyDown})
+	if sel, ok := palette.Selected(); !ok || sel.ID != "b" {
+		t.Fatalf("selected = %+v/%v, want b", sel, ok)
+	}
+	palette.OnKey(ranch.Key{Code: ranch.KeyUp})
+	if sel, ok := palette.Selected(); !ok || sel.ID != "a" {
+		t.Fatalf("selected = %+v/%v, want a", sel, ok)
+	}
+}
+
+func TestCommandLineShouldMoveAndComplete(t *testing.T) {
+	line := NewCommandLine(func(query string) []PaletteItem {
+		if query == "" {
+			return []PaletteItem{{ID: "push", Title: ":push", Hint: "push"}, {ID: "pull", Title: ":pull", Hint: "pull"}}
+		}
+		return []PaletteItem{{ID: query + "-opt", Title: ":" + query + "-opt"}}
+	})
+	line.Open("")
+	line.Move(1)
+	if sel, ok := line.Selected(); !ok || sel.ID != "pull" {
+		t.Fatalf("selected = %+v/%v, want pull", sel, ok)
+	}
+	line.Complete()
+	if got := line.QueryText(); got != "pull " {
+		t.Fatalf("query = %q, want pull space", got)
+	}
+	line.Close()
+	if line.Active.Get() {
+		t.Fatal("line should be inactive after Close")
+	}
+}
+
+func TestPaletteShouldShowEmptyState(t *testing.T) {
+	palette := NewPalette("Go to", "search", "", func(string) []PaletteItem { return nil })
+	if got := rendered(palette.Render()); !strings.Contains(got, "no matches") {
+		t.Fatalf("empty palette missing no matches:\n%s", got)
+	}
+}
+
 func TestUntrackedDiffShouldExposeCommentableLines(t *testing.T) {
 	diff := "diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,2 @@\n+one\n+two\n"
 	lines := HighlightDiff(diff, "new.txt")

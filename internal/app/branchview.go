@@ -56,7 +56,7 @@ func (a *App) branchViewKey(key ranch.Key) bool {
 	case ranch.KeyEnter, ranch.KeySpace:
 		a.checkout()
 	case 'a':
-		a.openCreateEditor(false)
+		a.openCreateEditor(false, "")
 	case 'd':
 		a.deleteSelectedBranch()
 	case 'b':
@@ -81,8 +81,27 @@ func (a *App) startBranchFilter() {
 	})
 }
 
-func (a *App) openCreateEditor(worktree bool) {
+func (a *App) contextCreate() {
+	switch a.layout.Focus.Get() {
+	case state.FocusBranches:
+		a.openCreateEditor(false, "")
+	case state.FocusFiles:
+		a.toggleStageFolder("")
+	case state.FocusCommits:
+		commit, ok := a.commits.Selected()
+		if !ok {
+			return
+		}
+		a.openCreateEditor(false, commit.Hash)
+	}
+}
+
+func (a *App) openCreateEditor(worktree bool, base string) {
 	editor := components.NewCreateEditor(a.worktreeDir, worktree)
+	editor.Base = base
+	if base != "" {
+		editor.BranchOnly = true
+	}
 	ranch.ShowModal(ranch.Modal{
 		Content: editor,
 		OnClose: func(result any) {
@@ -90,13 +109,17 @@ func (a *App) openCreateEditor(worktree bool) {
 			if !ok {
 				return
 			}
-			a.createFromDraft(draft)
+			a.createFromDraft(draft, base)
 		},
 	})
 }
 
-func (a *App) createFromDraft(draft components.CreateDraft) {
+func (a *App) createFromDraft(draft components.CreateDraft, base string) {
 	if !draft.Worktree {
+		if base != "" {
+			a.gitOp("branch", func() error { return a.repo.CreateBranchAt(draft.Name, base) }, "switched to "+draft.Name+" at "+base)
+			return
+		}
 		a.gitOp("branch", func() error { return a.repo.CreateBranch(draft.Name) }, "switched to "+draft.Name)
 		return
 	}
@@ -112,11 +135,14 @@ func (a *App) createFromDraft(draft components.CreateDraft) {
 		}
 	}
 	message := fmt.Sprintf("Create worktree at %s on new branch %s?", draft.Path, draft.Name)
+	if base != "" {
+		message = fmt.Sprintf("Create worktree at %s on new branch %s at %s?", draft.Path, draft.Name, base)
+	}
 	if exists {
 		message = fmt.Sprintf("Create worktree at %s on existing branch %s?", draft.Path, draft.Name)
 	}
 	a.confirm("Create worktree", message, func() {
-		a.gitOp("worktree", func() error { return a.repo.WorktreeAdd(path, draft.Name, !exists) }, "worktree "+draft.Path+" on "+draft.Name)
+		a.gitOp("worktree", func() error { return a.repo.WorktreeAdd(path, draft.Name, !exists, base) }, "worktree "+draft.Path+" on "+draft.Name)
 	})
 }
 
