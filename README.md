@@ -1,79 +1,49 @@
 # sit
 
-A terminal UI for reviewing git changes and code, written in Go with
+A terminal UI for reviewing, staging, and committing git changes, built with
 [ranch](https://github.com/bluespada/ranch).
 
 ![sit screenshot](assets/screenshot.png)
 
 ## Features
 
-- Commits render a connected lane graph built from parent topology like
-  lazygit: default box symbols `○` commit, `◎` merge with `│ ╭ ╮ ╰ ╯ ─`
-  connectors, and lazygit's branch-drawing glyphs (connected circle + lines)
-  on kitty/ghostty, colored per lane. Hash is green pushed / yellow unpushed,
-  subject in the default foreground; Branches color only the current `*`
-  marker green and keep branch names in the default foreground.
-- Header bar with the branch pill, short HEAD hash, upstream sync state
-  (ahead/behind) with symbols, and staged/unstaged/untracked counts.
-- Status bar with a focus/mode chip (`FILES`, `BRANCHES`, `COMMITS`, `STAGE`,
-  `REVIEW`, `LEADER ctrl+s`), contextual key hints derived from the keymap,
-  and symbol-prefixed notices.
-- Panel titles carry counts and a `▸` focus marker on the focused panel.
-- Resizable sidebar with a file tree of staged, unstaged, and untracked
-  changes, plus branches and recent commits pinned to the bottom. Below 80
-  columns the sidebar collapses and the preview takes the full width; `z`
-  expands the focused panel on any width.
-- Diff preview with an old/new line-number gutter, wrap markers on wrapped
-  rows, panel title stats (`+n −n`), and an image indicator.
-- Files rows color only the status code, not the filename; the code gains an
-  `R` prefix when the file has review comments (`RM`, `R?`, `RA`, `RD`) and is
-  red with open blockers, yellow with open comments, green when settled. No
-  extra badge symbol is drawn. In the diff, a comment thread draws as a boxed
-  review region around its anchored lines: `┌ ├ └ │` frame, header
-  `✗ #1 blocker · open`, body rows, and folded
-  `↳ ✓ #2 nit · resolved · body` replies. Resolved and wontfix comments fold to
-  one line; box borders take the blocker color while an open blocker exists.
-- Multi-select in the files panel: mark files with `x` or a range with
-  `shift+↑/↓`, then stage, unstage, discard, or preview the set in one action.
-- Branch management (create, rename, merge, delete), worktree management
-  (create, list, remove, prune; default directory `.worktree`), fetch/pull/push,
-  stash push/pop/apply/drop, amend, and reflog undo.
-- Hunk and line staging from the diff preview through `git apply --cached`.
-- Merge conflict resolver: choose ours or theirs per block.
-- Diff preview with Chroma syntax highlighting, per-file lexers in commit and
-  branch diffs, word wrapping, and auto-hiding scrollbars.
-- Commit flow with staged-change checks, checkout from the branches panel,
-  commit log graph with filters, and manual or automatic refresh.
-- Review mode: comment on diff lines or blocks, threads, severity and status,
-  a blocking gate, clipboard export, and live `.git/review.sit` collaboration
-  with agents and editors.
-- fsnotify watches the git directory and worktree so external git activity,
-  commits, and review edits show up without pressing `r`.
-- Configurable theme colors and keybindings in `.git/sit.json`.
-- Fails fast with a clear message when `git` is missing from `PATH`.
-- Command line (`:`), quick go-to (`ctrl+p`) over changed files and preview
-  hunks, and a command palette (`ctrl+shift+p`), ranked by prefix tiers and a
-  BM25 index over the command and file corpora.
-- Draws its first frame immediately: repository state loads in the background
-  (`NewAsync` + `Start`), the fsnotify watcher starts off the UI goroutine, and
-  git commands time out (30 s for local reads, 10 min for fetch/pull/push) with
-  prompts disabled so a stuck hook or credential prompt cannot freeze the
-  TUI.
-
-## Requirements
-
-- Go 1.27 or newer to build.
-- `git` on `PATH` at runtime.
+- Commit log lane graph (`○` commit, `◎` merge, parent-topology lanes, branch
+  drawing glyphs on kitty/ghostty, colors per lane; pushed hashes green,
+  unpushed yellow).
+- Header (branch, HEAD hash, ahead/behind, change counts), status bar
+  (panel/mode chip, keymap hints, notices), resizable sidebar file tree with
+  branches and recent commits below; collapses under 80 columns, `z` expands
+  the focused panel.
+- Diff preview with line-number gutter, Chroma highlighting, word wrap, wrap
+  markers, `+n −n` stats, and image preview.
+- Review comments boxed around their anchored lines (`┌ ├ └ │`, header, body,
+  folded `↳ ✓ #2 nit · resolved · body` replies); Files rows add an `R` prefix
+  and color the code red, yellow, or green by state.
+- Multi-select (`x`, `shift+↑/↓`), hunk and line staging, conflict resolver,
+  stash, amend, reflog undo/redo.
+- Branch and worktree management (default `.worktree`), fetch/pull/push.
+- Review mode with threads, severity, status, a blocker gate, clipboard
+  export, and a shared `.git/review.sit` file.
+- Command line (`:`), go-to (`ctrl+p`), command palette (`ctrl+shift+p`);
+  theme and keybindings in `.git/sit.json`; fsnotify watching; background
+  startup with git timeouts and disabled prompts.
 
 ## Build and run
+
+Go 1.27 or newer to build; `git` on `PATH` at runtime.
 
 ```sh
 go build -o sit ./cmd
 ./sit
 ```
 
-Or with `just` (`just build` writes `build/sit`; `just build-install` installs
-it to `${BIN_DIR:-$HOME/.local/bin}/sit`):
+Or with `just`:
+
+```sh
+just build         # writes build/sit
+just build-install # installs to ${BIN_DIR:-$HOME/.local/bin}/sit
+just run           # go run ./cmd
+```
 
 Or run directly from the repository:
 
@@ -92,9 +62,15 @@ Flags:
 ## Keys
 
 Leader (`ctrl+s`, remappable with `leader` in config): `ctrl+s` alone does
-nothing; the next key completes the command. A pending leader shows in the
-status bar with its valid continuations, `esc` or any unknown key cancels, and
-it times out after 800 ms. Every chord has a single-key alias.
+nothing, the next key completes the command. A pending leader shows in the
+status bar with its valid continuations; `esc` or any unknown key cancels it,
+and it times out after 800 ms. Every chord has a single-key alias.
+
+Panel-specific keys only act while their panel has focus. Global keys:
+switching panels, `r` refresh, `R` review mode, `J`/`K` preview scroll, `[`/`]`,
+`z`, `?`, `:` command line, `ctrl+p`, `ctrl+shift+p`, and the repository keys
+`f`, `p`, `P`, `s`, `m`, `u`, `Z`. `a` is contextual: stage all in Files,
+create in Branches, new branch at the selected commit in Commits.
 
 - `ctrl+s c r`: review mode (alias `R`)
 - `ctrl+s c c`: commit staged changes (alias `c`)
@@ -108,11 +84,11 @@ it times out after 800 ms. Every chord has a single-key alias.
 
 Files panel:
 
-- `space`: stage or unstage the selected file, every marked file when any are
-  marked, or every change under a folder (or `/`) when a folder is selected.
+- `space`: stage or unstage the selected file, all marked files when any are
+  marked, or every change under a selected folder or `/`.
 - `a`: stage all changes, or unstage all when everything is staged.
-- `enter`: collapse or expand the selected folder; on a file, enter review
-  mode for the selected diff (alias `R`).
+- `enter`: collapse or expand the selected folder; on a file, enter review mode
+  for the selected diff (alias `R`).
 - `l`: enter review mode for the selected file.
 - `x`: mark or unmark the selected file.
 - `shift+↑` / `shift+↓`: mark a range from the cursor.
@@ -126,22 +102,18 @@ Files panel:
 
 Every panel:
 
-- `j`/`k` or arrows: move selection.
-- `g`/`G` or Home/End: jump to first or last row.
-- `tab`/`shift+tab` or `1`/`2`/`3`: switch panels.
-- `r`: refresh repository state.
-- `[`/`]`: resize the sidebar.
-- `z`: expand the focused panel to the full body, or restore the layout.
-- `J`/`K` or PgUp/PgDn: scroll the diff preview.
-- `R`: enter review mode (see below).
-- `Z`: redo the last undone reset (`git reset --soft` back to the saved hash).
-- `?`: open keybind help for the focused panel or mode.
-- `q` or `ctrl+c`: quit.
+- `j`/`k` or arrows: move selection; `g`/`G` or Home/End: first or last row.
+- `tab`/`shift+tab` or `1`/`2`/`3`: switch panels; `[`/`]`: resize the sidebar;
+  `z`: expand the focused panel, or restore the layout.
+- `J`/`K` or PgUp/PgDn: scroll the diff preview; `r`: refresh repository state;
+  `R`: review mode; `Z`: redo the last undone reset (`git reset --soft` back to
+  the saved hash).
 - `ctrl+p`: go to file or hunk; type `>` to search commands instead.
 - `ctrl+shift+p`: command palette over every action with its key.
 - `:`: command line on the footer row (`:gpush -u`, `:gpull --rebase`,
   `:greview approve`); suggestions show above it, `tab` completes, `up`/`down`
   select, `enter` runs, `esc` cancels.
+- `?`: keybind help for the focused panel or mode; `q` or `ctrl+c`: quit.
 - `esc`: cancel the commit input, clear marks, or dismiss a notice (and close
   the active popup).
 
@@ -177,7 +149,7 @@ Repository:
 - `f` / `p` / `P`: fetch / push / pull. `p` with no upstream asks before
   running `git push -u origin <branch>`.
 - `s`: stash menu: push with a message, pop, apply, drop, or view any listed
-  stash's diff (view opens in the scrollable text modal).
+  stash's diff (view opens in a scrollable text modal).
 - `m`: resolve merge conflicts, ours or theirs per block.
 - `u` on the Commits panel: uncommit the selected commit with `git reset
   --soft` to its parent; the index and working tree are kept, so the commit's
@@ -233,12 +205,12 @@ refused until it is resolved or marked `wontfix`.
 
 ## Commands
 
-`:` opens the command line in the footer row (like vim) with a suggestion list
-drawn just above it — `tab` completes the selected command or option, `up`/
-`down` move the selection — `ctrl+p` opens a go-to over changed files and the
-preview's hunks (typing `>` searches commands there too), and `ctrl+shift+p`
-opens the command palette. Matching ranks prefix and substring tiers first and
-orders ties by a BM25 index (`internal/util/bm25`).
+`:` opens the command line in the footer row with a suggestion list above it:
+`tab` completes the selected command or option, `up`/`down` move the selection.
+`ctrl+p` opens a go-to over changed files and the preview's hunks (typing `>`
+searches commands there), and `ctrl+shift+p` opens the command palette. Prefix
+and substring matches rank first; ties are ordered by a BM25 index
+(`internal/util/bm25`).
 
 - `:review [approve|request-changes|comment|none]` (alias `:greview`): enter
   or leave review mode, or set the verdict directly.
@@ -274,7 +246,7 @@ orders ties by a BM25 index (`internal/util/bm25`).
 ```
 
 `graph` selects the commit graph glyphs: `auto` (default, branch-drawing on
-kitty/ghostty), `branch` (force the connected branch-drawing glyphs), or `box`
+kitty/ghostty), `branch` (force connected branch-drawing glyphs), or `box`
 (force the plain `○ ◎ │ ─` symbols).
 
 `worktree_dir` is the directory new worktrees are placed under, relative to the
@@ -292,14 +264,14 @@ Theme keys: `default_fg`, `header_dim`, `hunk`, `hash`, `added`, `removed`,
 Key overrides replace an action's default keys. Actions: `down`, `up`, `top`,
 `bottom`, `panel_next`, `panel_prev`, `focus_files`, `focus_branches`,
 `focus_commits`, `stage`, `commit`, `enter`, `escape`, `quit`, `refresh`,
-`discard`, `mark`, `branch_menu`, `create`, `fetch`, `push`, `pull`, `stash`,
-`line_mode`, `review_mode`, `amend`, `undo`, `conflicts`, `filter`,
-`quick_open`, `command_palette`, `command_line`,
-`sidebar_shrink`, `sidebar_grow`, `expand_panel`, `help`, `preview_down`,
-`preview_up`, `range_down`, `range_up`. Key specs use a single rune or a name
-(`enter`, `esc`, `tab`, `space`, `up`, `down`, `left`, `right`, `home`, `end`,
-`pgup`, `pgdown`, `backspace`, `delete`), optionally prefixed with `shift+`,
-`ctrl+`, or `alt+`.
+`discard`, `mark`, `branch_menu`, `create`, `delete_branch`, `fetch`, `push`,
+`pull`, `stash`, `line_mode`, `review_mode`, `review_file`, `reset_review`,
+`amend`, `undo`, `redo`, `conflicts`, `filter`, `quick_open`,
+`command_palette`, `command_line`, `sidebar_shrink`, `sidebar_grow`,
+`expand_panel`, `help`, `preview_down`, `preview_up`, `range_down`,
+`range_up`. Key specs use a single rune or a name (`enter`, `esc`, `tab`,
+`space`, `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdown`,
+`backspace`, `delete`), optionally prefixed with `shift+`, `ctrl+`, or `alt+`.
 
 ## Review mode
 
@@ -347,9 +319,8 @@ location first so `rg` finds it by path and a review index at the front:
 ```
 
 `R` is the new-file side, `L` the deleted side, `#1` is the review index, and
-`-> 1` marks a reply. It carries the same escapes plus `\]` and `\}` for bodies,
-which is why the table is the storage shape and the bracket form the render
-shape.
+`-> 1` marks a reply. It carries the same escapes plus `\]` and `\}` for bodies.
+The table is the storage shape; the bracket form is the display shape.
 
 fsnotify reloads `.git/review.sit` when an agent or editor changes it, so both
 sides can work on the same file; local edits autosave to the same path.
@@ -357,9 +328,30 @@ sides can work on the same file; local edits autosave to the same path.
 ## Development
 
 ```sh
-go test -race ./...
-go vet ./...
+just format # gofmt ./cmd ./internal
+just lint   # gofmt check + go vet
+just test   # go test -race ./...
+just bench  # go test -bench . -benchmem ./...
+just build  # optimized binary at build/sit
 ```
+
+Package layout:
+
+- `cmd/`: entry point.
+- `internal/cli/`: flags, pprof server, startup (stdlib only).
+- `internal/app/`: shell, keymap (`keys.go`), git actions, review mode,
+  command registry and palettes (`palette.go`), branch view (`branchview.go`).
+  `NewAsync` and `Start` defer repository loading until after the first frame.
+- `internal/components/`: ranch components for panels, preview, footer, header,
+  help, editors, palette, command line, theme.
+- `internal/state/`: shared `ranch.Store` state for layout/focus, changes,
+  preview lines, cursor, comments.
+- `internal/review/`: `.git/review.sit` model and formatting.
+- `internal/config/`: `.git/sit.json`.
+- `internal/util/git/`: git runner with timeouts and prompt suppression.
+- `internal/util/watch/`: fsnotify repository watcher.
+- `internal/util/bm25/`: BM25 ranking index for the palettes.
+- `internal/rentest/`: frame-settling wrapper for the ranch test harness.
 
 Runtime dependencies: `github.com/bluespada/ranch`,
 `github.com/alecthomas/chroma/v2` for syntax highlighting, and
