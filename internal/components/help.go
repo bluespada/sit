@@ -31,6 +31,7 @@ var shortcuts = []shortcut{
 	{"q", "quit", "global"},
 	{"space", "stage or unstage file, marked files, or whole folder", "files"},
 	{"enter", "collapse folder or review selected file", "files"},
+	{"l", "review selected file", "files"},
 	{"x", "mark file for a batch action", "files"},
 	{"shift+x", "reset review for file, folder, or /", "files"},
 	{"shift+↑ / shift+↓", "mark a range of files", "files"},
@@ -56,6 +57,7 @@ var shortcuts = []shortcut{
 	{"n / p", "next / previous comment", "review"},
 	{"V / i / e / y / w", "verdict / summary / export / copy / save", "review"},
 	{"x / X", "delete comment block / reset review (file, folder, /)", "review"},
+	{"h / esc", "leave review mode", "review"},
 }
 
 type HelpModal struct {
@@ -113,6 +115,26 @@ func (h HelpModal) Render() ranch.Element {
 		Style: ranch.TextStyle{Dim: true, Color: ranch.ColorBrightBlack, Wrap: ranch.WrapStyle{Overflow: ranch.TextOverflowClip}},
 		Child: "press ? or esc to close",
 	})
+	content := rows
+	maxRows := 24
+	if size := ranch.TerminalSize(); size.Height > 0 {
+		maxRows = max(size.Height-8, 4)
+	}
+	if len(rows) > maxRows {
+		content = []ranch.Element{
+			ranch.ScrollView{
+				Style: ranch.ScrollStyle{
+					Height:    maxRows,
+					ScrollBar: ranch.ScrollBarThin,
+					HideAfter: scrollBarIdle,
+				},
+				Child: ranch.Box{
+					Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol},
+					Children: rows,
+				},
+			},
+		}
+	}
 	return ranch.Box{
 		Style: ranch.BoxStyle{
 			Flex:       ranch.StyleFlexCol,
@@ -122,7 +144,7 @@ func (h HelpModal) Render() ranch.Element {
 			Color:      ranch.ColorCyan,
 			Background: ranch.ColorHex(helpBackground),
 		},
-		Children: rows,
+		Children: content,
 	}
 }
 

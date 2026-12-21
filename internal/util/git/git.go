@@ -244,16 +244,21 @@ func (r *Runner) untrackedDiff(path string) (string, error) {
 	if isBinary(data) {
 		return "Binary files /dev/null and b/" + path + " differ\n", nil
 	}
+	text := strings.TrimSuffix(string(data), "\n")
+	var lines []string
+	if text != "" {
+		lines = strings.Split(text, "\n")
+	}
 	var b strings.Builder
-	for _, line := range strings.SplitAfter(string(data), "\n") {
-		if line == "" {
-			continue
-		}
-		b.WriteByte('+')
+	b.WriteString("diff --git a/" + path + " b/" + path + "\n")
+	b.WriteString("new file mode 100644\n")
+	b.WriteString("--- /dev/null\n")
+	b.WriteString("+++ b/" + path + "\n")
+	fmt.Fprintf(&b, "@@ -0,0 +1,%d @@\n", len(lines))
+	for _, line := range lines {
+		b.WriteString("+")
 		b.WriteString(line)
-		if !strings.HasSuffix(line, "\n") {
-			b.WriteByte('\n')
-		}
+		b.WriteString("\n")
 	}
 	return b.String(), nil
 }

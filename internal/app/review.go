@@ -254,12 +254,25 @@ func (a *App) toggleReviewMode() {
 		a.footer.SetNotice("no diff to review", true)
 		return
 	}
-	a.preview.EnterLineMode()
 	a.preview.SetRangeAll(true)
+	a.preview.EnterLineMode()
 	a.reviewMode.Store(true)
 	a.footer.SetMode("REVIEW")
 	a.refreshHints()
 	a.footer.ClearNotice()
+}
+
+func (a *App) reviewSelectedFile() {
+	if a.layout.Focus.Get() != state.FocusFiles {
+		return
+	}
+	if a.reviewMode.Load() {
+		return
+	}
+	if _, ok := a.files.Selected(); !ok {
+		return
+	}
+	a.toggleReviewMode()
 }
 
 func (a *App) exitReviewMode() {
@@ -294,6 +307,8 @@ func (a *App) reviewKey(key ranch.Key) bool {
 		return false
 	}
 	switch key.Code {
+	case 'h':
+		a.exitReviewMode()
 	case ranch.KeyDown, 'j':
 		a.preview.MoveCursor(1)
 	case ranch.KeyUp, 'k':

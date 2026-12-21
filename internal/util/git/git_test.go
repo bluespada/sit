@@ -245,8 +245,9 @@ func TestDiffShouldRenderAddedLinesForUntrackedFile(t *testing.T) {
 		t.Fatalf("Diff: %v", err)
 	}
 
-	if got != "+one\n+two\n" {
-		t.Fatalf("diff = %q, want added lines", got)
+	want := "diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,2 @@\n+one\n+two\n"
+	if got != want {
+		t.Fatalf("diff = %q, want new file diff header and added lines", got)
 	}
 }
 

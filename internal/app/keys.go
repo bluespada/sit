@@ -46,6 +46,7 @@ var defaultBindings = []keyBinding{
 	{"stash", []string{"s", "ctrl+s s"}},
 	{"line_mode", []string{"v"}},
 	{"review_mode", []string{"shift+r", "ctrl+s c r"}},
+	{"review_file", []string{"l"}},
 	{"reset_review", []string{"shift+x"}},
 	{"amend", []string{"shift+a"}},
 	{"undo", []string{"u", "ctrl+s z"}},
@@ -89,6 +90,7 @@ var actionLabels = map[string]string{
 	"stash":          "stash",
 	"line_mode":      "line staging",
 	"review_mode":    "review",
+	"review_file":    "review file",
 	"reset_review":   "reset review (file/folder/all)",
 	"amend":          "amend",
 	"undo":           "undo commit",
@@ -453,6 +455,8 @@ func (a *App) runAction(action string) bool {
 		a.toggleLineMode()
 	case "review_mode":
 		a.toggleReviewMode()
+	case "review_file":
+		a.reviewSelectedFile()
 	case "amend":
 		a.startAmend()
 	case "undo":

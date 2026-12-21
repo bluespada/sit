@@ -572,6 +572,30 @@ func TestFilesRowsShouldCacheBetweenRenders(t *testing.T) {
 	}
 }
 
+func TestUntrackedDiffShouldExposeCommentableLines(t *testing.T) {
+	diff := "diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,2 @@\n+one\n+two\n"
+	lines := HighlightDiff(diff, "new.txt")
+	found := false
+	for _, line := range lines {
+		if line.Kind == LineAdd && line.Path == "new.txt" && line.New == 1 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("untracked diff lines = %+v, want add line with path and number", lines)
+	}
+	layout := state.NewLayout()
+	layout.Width.Set(120)
+	layout.Height.Set(30)
+	preview := NewPreview(layout)
+	preview.SetRangeAll(true)
+	preview.Set("Diff · new.txt", lines, true)
+	preview.EnterLineMode()
+	if got := preview.CursorLine(); got < 0 || lines[got].Kind != LineAdd {
+		t.Fatalf("cursor = %d, want an added line", got)
+	}
+}
+
 func TestPreviewRowsShouldCacheRefs(t *testing.T) {
 	layout := state.NewLayout()
 	layout.Width.Set(120)

@@ -121,8 +121,48 @@ func (p *Preview) resetCursor(n int) {
 }
 
 func (p *Preview) EnterLineMode() {
+	cur := p.state.Cursor.Get()
+	if cur < 0 {
+		cur = 0
+	}
+	if next := p.nearestSelectable(cur, 1); next >= 0 {
+		p.state.Cursor.Set(next)
+		return
+	}
+	if prev := p.nearestSelectable(cur, -1); prev >= 0 {
+		p.state.Cursor.Set(prev)
+		return
+	}
 	n := len(p.state.Lines.Get())
-	p.state.Cursor.Set(clamp(max(p.state.Cursor.Get(), 0), 0, max(n-1, 0)))
+	p.state.Cursor.Set(clamp(cur, 0, max(n-1, 0)))
+}
+
+func (p *Preview) selectable(line DiffLine) bool {
+	if line.Path == "" {
+		return false
+	}
+	switch line.Kind {
+	case lineAdd, lineDel:
+		return true
+	case lineCtx:
+		return p.rangeAll
+	}
+	return false
+}
+
+func (p *Preview) nearestSelectable(idx, step int) int {
+	lines := p.state.Lines.Get()
+	n := len(lines)
+	if n == 0 {
+		return -1
+	}
+	idx = clamp(idx, 0, n-1)
+	for i := idx; i >= 0 && i < n; i += step {
+		if p.selectable(lines[i]) {
+			return i
+		}
+	}
+	return -1
 }
 
 func (p *Preview) ExitLineMode() {
@@ -131,30 +171,46 @@ func (p *Preview) ExitLineMode() {
 }
 
 func (p *Preview) MoveCursor(delta int) {
-	n := len(p.state.Lines.Get())
-	if n == 0 {
+	lines := p.state.Lines.Get()
+	if len(lines) == 0 {
 		return
 	}
 	cur := p.state.Cursor.Get()
 	if cur < 0 {
 		cur = 0
-	} else {
-		cur = clamp(cur+delta, 0, n-1)
 	}
-	p.state.Cursor.Set(cur)
+	step := 1
+	remaining := delta
+	if delta < 0 {
+		step = -1
+		remaining = -delta
+	}
+	target := cur
+	for i := 0; i < remaining; i++ {
+		next := p.nearestSelectable(target+step, step)
+		if next < 0 {
+			break
+		}
+		target = next
+	}
+	p.state.Cursor.Set(target)
 	if anchor := p.state.Anchor.Get(); anchor >= 0 {
-		p.applyRange(anchor, cur)
+		p.applyRange(anchor, target)
 	}
-	p.ensureVisible(cur)
+	p.ensureVisible(target)
 }
 
 func (p *Preview) JumpCursor(top bool) {
-	n := len(p.state.Lines.Get())
+	lines := p.state.Lines.Get()
+	n := len(lines)
 	if n == 0 {
 		return
 	}
-	cur := n - 1
+	cur := p.nearestSelectable(n-1, -1)
 	if top {
+		cur = p.nearestSelectable(0, 1)
+	}
+	if cur < 0 {
 		cur = 0
 	}
 	p.state.Cursor.Set(cur)

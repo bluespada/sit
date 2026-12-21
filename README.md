@@ -64,6 +64,9 @@ go build -o sit ./cmd
 ./sit
 ```
 
+Or with `just` (`just build` writes `build/sit`; `just build-install` installs
+it to `${BIN_DIR:-$HOME/.local/bin}/sit`):
+
 Or run directly from the repository:
 
 ```sh
@@ -101,6 +104,7 @@ Files panel:
   marked, or every change under a folder (or `/`) when a folder is selected.
 - `enter`: collapse or expand the selected folder; on a file, enter review
   mode for the selected diff (alias `R`).
+- `l`: enter review mode for the selected file.
 - `x`: mark or unmark the selected file.
 - `shift+↑` / `shift+↓`: mark a range from the cursor.
 - `d`: open the discard menu (delete untracked file, unstage, discard unstaged
@@ -169,7 +173,8 @@ Repository:
 
 Line staging mode (`v`):
 
-- `j`/`k` or arrows: move the line cursor.
+- `j`/`k` or arrows: move the line cursor across added and removed lines;
+  file and hunk headers are skipped.
 - `v`: start or end a range selection.
 - `x`: pick or unpick the cursor line.
 - `space`: stage the picked lines, or the whole hunk when nothing is picked.
@@ -182,7 +187,9 @@ Line staging mode (`v`):
 Review mode (`R`):
 
 - `j`/`k`, `v`: move the line cursor and select a block (ranges cover added,
-  removed, and context lines; `v` again clears the selection).
+  removed, and context lines; `v` again clears the selection). Entering review
+  mode starts on the first diff line and the cursor skips file and hunk
+  headers; untracked files render as a new-file diff and can be commented too.
 - `c`: add a comment on the cursor line or selected block in a bordered
   multi-line popup (`enter` newline, `tab` or `ctrl+enter` saves, `esc`
   cancels).
@@ -200,7 +207,7 @@ Review mode (`R`):
 - `X`: reset the review for the selected Files row after a confirmation: a
   file clears its comments, a folder clears every comment under it, and `/`
   clears all comments and the verdict.
-- `esc`: leave review mode.
+- `esc` or `h`: leave review mode.
 
 The first local comment records the current short HEAD in `head`; the summary
 (`i`) warns when the review was written against a different HEAD so anchors may

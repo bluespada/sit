@@ -898,8 +898,8 @@ func (a *App) toggleLineMode() {
 		a.footer.SetNotice("no diff to stage", true)
 		return
 	}
-	a.preview.EnterLineMode()
 	a.preview.SetRangeAll(false)
+	a.preview.EnterLineMode()
 	a.lineMode.Store(true)
 	a.footer.SetMode("STAGE")
 	a.refreshHints()
@@ -1105,7 +1105,7 @@ func (a *App) toggleExpand() {
 }
 
 func (a *App) refreshHints() {
-	actions := []string{"stage", "discard", "commit", "mark", "review_mode", "help"}
+	actions := []string{"stage", "discard", "commit", "mark", "review_file", "help"}
 	switch a.layout.Focus.Get() {
 	case state.FocusBranches:
 		actions = []string{"enter", "create", "delete_branch", "branch_menu", "fetch", "help"}
@@ -1121,7 +1121,7 @@ func (a *App) refreshHints() {
 		return
 	}
 	if a.reviewMode.Load() {
-		a.footer.SetHints([]string{"c comment", "t severity", "r status", "n/p next", "V verdict", "i summary", "e export", "y copy", "w save", "esc exit"})
+		a.footer.SetHints([]string{"c comment", "t severity", "r status", "n/p next", "V verdict", "i summary", "e export", "y copy", "w save", "esc/h exit"})
 		return
 	}
 	a.footer.SetHints(a.keys.hints(actions))

@@ -1280,9 +1280,6 @@ func TestLineModeShouldStagePickedLine(t *testing.T) {
 	app := mustNewApp(t, repo)
 
 	press(t, app, 'v')
-	press(t, app, 'j')
-	press(t, app, 'j')
-	press(t, app, 'j')
 	press(t, app, 'x')
 	press(t, app, ranch.KeySpace)
 
@@ -1303,9 +1300,6 @@ func TestLineModeShouldStageWholeHunkWithoutPicks(t *testing.T) {
 	app := mustNewApp(t, repo)
 
 	press(t, app, 'v')
-	press(t, app, 'j')
-	press(t, app, 'j')
-	press(t, app, 'j')
 	press(t, app, ranch.KeySpace)
 
 	if len(repo.patches) != 1 {
@@ -1337,8 +1331,6 @@ func TestReviewModeShouldAddCommentAndSaveFile(t *testing.T) {
 
 	h.Key('R')
 	h.Key('j')
-	h.Key('j')
-	h.Key('j')
 	h.Key('c')
 	waitText(t, h, "Comment ·")
 	h.Type("fix this")
@@ -1362,6 +1354,75 @@ func TestReviewModeShouldAddCommentAndSaveFile(t *testing.T) {
 	}
 }
 
+func TestReviewEnterShouldPlaceCursorOnDiffLine(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	repo.gitDir = t.TempDir()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 100, Height: 30})
+	defer h.Close()
+
+	h.Key('R')
+	h.Key('c')
+	waitText(t, h, "Comment ·")
+}
+
+func TestReviewCursorShouldSkipHeaders(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	repo.gitDir = t.TempDir()
+	app := mustNewApp(t, repo)
+
+	press(t, app, 'r', ranch.ModShift)
+	for range 10 {
+		press(t, app, 'j')
+		cur := app.preview.CursorLine()
+		lines := app.preview.Lines()
+		if cur < 0 || cur >= len(lines) {
+			t.Fatalf("cursor = %d out of range", cur)
+		}
+		if lines[cur].Kind != components.LineAdd && lines[cur].Kind != components.LineDel && lines[cur].Kind != components.LineCtx {
+			t.Fatalf("cursor on non-diff line %+v", lines[cur])
+		}
+	}
+}
+
+func TestReviewHShouldExitReviewMode(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	repo.gitDir = t.TempDir()
+	app := mustNewApp(t, repo)
+
+	press(t, app, 'r', ranch.ModShift)
+	if !app.reviewMode.Load() {
+		t.Fatal("review mode should be on")
+	}
+	press(t, app, 'h')
+	if app.reviewMode.Load() {
+		t.Fatal("h should leave review mode")
+	}
+}
+
+func TestReviewLShouldEnterReviewFromFiles(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	repo.gitDir = t.TempDir()
+	app := mustNewApp(t, repo)
+
+	press(t, app, '1')
+	press(t, app, 'j')
+	press(t, app, 'l')
+	if !app.reviewMode.Load() {
+		t.Fatal("l on a file should enter review mode")
+	}
+	press(t, app, 'h')
+	press(t, app, '2')
+	press(t, app, 'l')
+	if app.reviewMode.Load() {
+		t.Fatal("l outside the files panel should not enter review mode")
+	}
+}
+
 func TestReviewKeysShouldCycleSeverityStatusAndVerdict(t *testing.T) {
 	repo := newFakeRepo()
 	repo.diffText = lineStageDiff
@@ -1369,8 +1430,6 @@ func TestReviewKeysShouldCycleSeverityStatusAndVerdict(t *testing.T) {
 	app.review.Add(review.Comment{Path: "a.go", Side: 'R', Line: 2, Severity: review.Minor, Status: review.Open, Body: "note"})
 
 	press(t, app, 'r', ranch.ModShift)
-	press(t, app, 'j')
-	press(t, app, 'j')
 	press(t, app, 'j')
 	press(t, app, 't')
 	press(t, app, 'r')
@@ -1766,8 +1825,6 @@ func TestReviewXShouldDeleteCommentBlockAndReplies(t *testing.T) {
 
 	h.Key('R')
 	h.Key('j')
-	h.Key('j')
-	h.Key('j')
 	h.Key('x')
 
 	if len(app.review.Comments) != 1 || app.review.Comments[0].ID != 3 {
@@ -1811,8 +1868,6 @@ func TestReviewRangeShouldCommentAcrossContextAndAddedLines(t *testing.T) {
 	defer h.Close()
 
 	h.Key('R')
-	h.Key('j')
-	h.Key('j') // context line " a" (line 1)
 	h.Key('v')
 	h.Key('j') // +one (line 2)
 	h.Key('j') // +two (line 3)
@@ -1836,7 +1891,6 @@ func TestReviewRangeShouldClearWhenVToggledAgain(t *testing.T) {
 	defer h.Close()
 
 	h.Key('R')
-	h.Key('j')
 	h.Key('v')
 	h.Key('j')
 	if len(app.preview.PickedLines()) == 0 {
@@ -1971,9 +2025,6 @@ func TestLineModeDiscardUnstagedShouldReverseApplyWorktree(t *testing.T) {
 	defer h.Close()
 
 	h.Key('v')
-	h.Key('j')
-	h.Key('j')
-	h.Key('j')
 	h.Key('x')
 	h.Key('d')
 	if !strings.Contains(h.Text(), "Discard lines") {
@@ -1998,9 +2049,6 @@ func TestLineModeDiscardStagedShouldReverseIndexAndWorktree(t *testing.T) {
 	defer h.Close()
 
 	h.Key('v')
-	h.Key('j')
-	h.Key('j')
-	h.Key('j')
 	h.Key('x')
 	h.Key('d')
 	h.Key('y')
@@ -2022,8 +2070,6 @@ func TestReviewReplyShouldSetParentAndWriteHead(t *testing.T) {
 	defer h.Close()
 
 	h.Key('R')
-	h.Key('j')
-	h.Key('j')
 	h.Key('j')
 	h.Key('c')
 	waitText(t, h, "Comment ·")
