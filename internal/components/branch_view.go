@@ -206,6 +206,7 @@ func branchViewRow(index int, selected bool, branch Branch, onSelect func(int)) 
 	i := index
 	return ranch.Box{
 		Style: boxStyle,
+		Draw:  paintRowFill,
 		OnClick: func() {
 			if onSelect != nil {
 				onSelect(i)

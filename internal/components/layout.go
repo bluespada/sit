@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/bluespada/ranch"
+	ranchstyle "github.com/bluespada/ranch/pkg/style"
 	"github.com/bluespada/sit/internal/state"
 )
 
@@ -117,6 +118,7 @@ func listRow(index, cursor int, focused bool, text string, current bool, onSelec
 	}
 	return ranch.Box{
 		Style: boxStyle,
+		Draw:  paintRowFill,
 		OnClick: func() {
 			if onSelect != nil {
 				onSelect(i)
@@ -124,4 +126,8 @@ func listRow(index, cursor int, focused bool, text string, current bool, onSelec
 		},
 		Children: children,
 	}
+}
+
+func paintRowFill(p *ranch.Painter, rect ranch.Rect) {
+	p.Fill(rect, ' ', ranchstyle.Style{})
 }

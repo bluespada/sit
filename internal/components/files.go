@@ -428,6 +428,7 @@ func dirRow(row fileRow, selected bool, sel int, isCollapsed bool, f *Files) ran
 	}
 	return ranch.Box{
 		Style: boxStyle,
+		Draw:  paintRowFill,
 		OnClick: func() {
 			f.SelectVisible(sel)
 			if f.onSelect != nil {
@@ -470,6 +471,7 @@ func changeRowFor(row fileRow, selected bool, sel int, marked bool, badge Review
 func fileRowCells(f *Files, sel int, boxStyle ranch.BoxStyle, code, name string, codeStyle, nameStyle ranch.TextStyle) ranch.Element {
 	return ranch.Box{
 		Style: boxStyle,
+		Draw:  paintRowFill,
 		OnClick: func() {
 			f.SelectVisible(sel)
 			if f.onSelect != nil {

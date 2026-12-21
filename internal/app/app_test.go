@@ -1803,6 +1803,152 @@ func TestReviewEnterShouldPlaceCursorOnDiffLine(t *testing.T) {
 	waitText(t, h, "Comment ·")
 }
 
+func previewCell(t *testing.T, h *rentest.Handle, needle string) (int, int) {
+	t.Helper()
+	for y, row := range strings.Split(h.Text(), "\n") {
+		i := strings.Index(row, needle)
+		if i < 0 {
+			continue
+		}
+		return ranch.StringWidth(row[:i]), y
+	}
+	t.Fatalf("%q not visible:\n%s", needle, h.Text())
+	return 0, 0
+}
+
+func TestFilesClickShouldSelectAcrossFullRow(t *testing.T) {
+	repo := newFakeRepo()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	rowY := func(needle string) int {
+		t.Helper()
+		for y, row := range strings.Split(h.Text(), "\n") {
+			i := strings.Index(row, needle)
+			if i < 0 {
+				continue
+			}
+			if ranch.StringWidth(row[:i]) < state.DefaultSidebarWidth {
+				return y
+			}
+		}
+		t.Fatalf("%q not in sidebar:\n%s", needle, h.Text())
+		return 0
+	}
+	y := rowY("a.go")
+	h.Click(state.DefaultSidebarWidth-6, y)
+	waitUntil(t, h, func() bool {
+		sel, ok := app.files.Selection()
+		return ok && sel.Path == "a.go"
+	}, "a.go selected by a click right of the name")
+
+	y = rowY("dev")
+	h.Click(state.DefaultSidebarWidth-6, y)
+	waitUntil(t, h, func() bool {
+		return app.branches.Cursor() == 1
+	}, "dev selected by a click right of the name")
+}
+
+func TestReviewClickShouldFocusLine(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	x, y := previewCell(t, h, "+two")
+	h.Click(x, y)
+	if app.preview.CursorLine() != -1 {
+		t.Fatalf("cursor = %d outside review mode, click should be ignored", app.preview.CursorLine())
+	}
+	h.Key('R')
+	h.Click(x, y)
+	want := -1
+	for i, line := range app.preview.Lines() {
+		if strings.Contains(line.Text(), "+two") {
+			want = i
+		}
+	}
+	if want < 0 {
+		t.Fatal("+two line missing from preview")
+	}
+	waitUntil(t, h, func() bool {
+		return app.preview.CursorLine() == want
+	}, "cursor on clicked line")
+}
+
+func TestReviewClickShouldFocusCommentAnchor(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	repo.gitDir = t.TempDir()
+	app := mustNewApp(t, repo)
+	app.review = &review.Review{
+		Repo: "sit",
+		Comments: []review.Comment{{
+			ID: 1, Path: "a.go", Side: 'R', Line: 2, End: 2, Severity: review.Minor, Status: review.Open, Body: "check one",
+		}},
+	}
+	app.refreshPreviewComments()
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	h.Key('R')
+	x, y := previewCell(t, h, "#1 minor")
+	h.Click(x, y)
+	want := -1
+	for i, line := range app.preview.Lines() {
+		if strings.Contains(line.Text(), "+one") {
+			want = i
+		}
+	}
+	if want < 0 {
+		t.Fatal("+one line missing from preview")
+	}
+	waitUntil(t, h, func() bool {
+		return app.preview.CursorLine() == want
+	}, "cursor on comment anchor")
+}
+
+func TestReviewVimMotionsShouldJumpTopAndBottom(t *testing.T) {
+	repo := newFakeRepo()
+	repo.diffText = lineStageDiff
+	repo.gitDir = t.TempDir()
+	app := mustNewApp(t, repo)
+	h := rentest.Render(t, app, rentest.Size{Width: 120, Height: 30})
+	defer h.Close()
+
+	first, last := -1, -1
+	for i, line := range app.preview.Lines() {
+		switch line.Kind {
+		case components.LineAdd, components.LineDel, components.LineCtx:
+			if first < 0 {
+				first = i
+			}
+			last = i
+		}
+	}
+	if first < 0 || last < 0 {
+		t.Fatal("no selectable lines in preview")
+	}
+	h.Key('R')
+	if cur := app.preview.CursorLine(); cur != first {
+		t.Fatalf("cursor = %d on entering review, want first line %d", cur, first)
+	}
+	h.Key('G')
+	waitUntil(t, h, func() bool {
+		return app.preview.CursorLine() == last
+	}, "G jumps to the last line")
+	h.Key('g')
+	if cur := app.preview.CursorLine(); cur != last {
+		t.Fatalf("cursor = %d after one g, want it unchanged at %d", cur, last)
+	}
+	h.Key('g')
+	waitUntil(t, h, func() bool {
+		return app.preview.CursorLine() == first
+	}, "gg jumps to the first line")
+}
+
 func TestReviewCursorShouldSkipHeaders(t *testing.T) {
 	repo := newFakeRepo()
 	repo.diffText = lineStageDiff

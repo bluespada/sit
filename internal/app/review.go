@@ -209,6 +209,7 @@ func (a *App) resetReviewScope() {
 	}
 	message += " from .git/review.sit?"
 	a.confirm("Reset review · "+label, message, func() {
+		a.snapshotReview()
 		if full {
 			a.review = &review.Review{Repo: a.repoName}
 		} else {
@@ -263,6 +264,10 @@ func (a *App) toggleReviewMode() {
 	}
 	a.preview.SetRangeAll(true)
 	a.preview.EnterLineMode()
+	a.preview.SetClickMode(true)
+	a.reviewPending = 0
+	a.jumpBackStack = nil
+	a.jumpForwardStack = nil
 	a.reviewMode.Store(true)
 	a.footer.SetMode("REVIEW")
 	a.refreshHints()
@@ -285,7 +290,11 @@ func (a *App) reviewSelectedFile() {
 func (a *App) exitReviewMode() {
 	a.reviewMode.Store(false)
 	a.preview.SetRangeAll(false)
+	a.preview.SetClickMode(false)
 	a.preview.ExitLineMode()
+	a.reviewPending = 0
+	a.jumpBackStack = nil
+	a.jumpForwardStack = nil
 	a.footer.SetMode("")
 	a.refreshHints()
 	a.footer.ClearNotice()
@@ -293,22 +302,42 @@ func (a *App) exitReviewMode() {
 
 func (a *App) reviewKey(key ranch.Key) bool {
 	if isEscapeKey(key) {
+		a.reviewPending = 0
 		a.exitReviewMode()
 		return true
+	}
+	if a.reviewPending != 0 {
+		pending := a.reviewPending
+		a.reviewPending = 0
+		if a.reviewPendingAction(pending, key) {
+			return true
+		}
+	}
+	if key.Mods == ranch.ModCtrl {
+		return a.reviewCtrlKey(key)
 	}
 	if key.Mods == ranch.ModShift {
 		switch key.Code {
 		case 'v', 'V':
 			a.cycleVerdict()
-			return true
 		case 'x', 'X':
 			a.resetReviewScope()
-			return true
 		case 'r', 'R':
 			a.replyToComment()
-			return true
+		case 'g', 'G':
+			a.jumpCursorEnd(false)
+		case 'h', 'H':
+			a.jumpViewport(0)
+		case 'm', 'M':
+			a.jumpViewport(1)
+		case 'l', 'L':
+			a.jumpViewport(2)
+		case 'n', 'N':
+			a.searchReview(-1)
+		default:
+			return false
 		}
-		return false
+		return true
 	}
 	if key.Mods != 0 {
 		return false
@@ -320,6 +349,24 @@ func (a *App) reviewKey(key ranch.Key) bool {
 		a.preview.MoveCursor(1)
 	case ranch.KeyUp, 'k':
 		a.preview.MoveCursor(-1)
+	case ranch.KeyPgDown:
+		a.preview.MoveCursor(a.preview.VisibleRows())
+	case ranch.KeyPgUp:
+		a.preview.MoveCursor(-a.preview.VisibleRows())
+	case ranch.KeyHome:
+		a.jumpCursorEnd(true)
+	case ranch.KeyEnd:
+		a.jumpCursorEnd(false)
+	case 'g', 'z', 'm', '\'', ']', '[':
+		a.reviewPending = byte(key.Code)
+	case '/':
+		a.startReviewSearch()
+	case 'n':
+		a.searchReview(1)
+	case 'u':
+		a.undoReview()
+	case 'o':
+		a.preview.SwapSelectionEnd()
 	case 'v':
 		a.preview.BeginRange()
 	case 'c':
@@ -328,10 +375,6 @@ func (a *App) reviewKey(key ranch.Key) bool {
 		a.cycleCommentSeverity()
 	case 'r':
 		a.cycleCommentStatus()
-	case 'n':
-		a.jumpComment(1)
-	case 'p':
-		a.jumpComment(-1)
 	case 'i':
 		a.showSummary()
 	case 'e':
@@ -374,6 +417,7 @@ func (a *App) deleteCommentAtCursor() {
 			kept = append(kept, c)
 		}
 	}
+	a.snapshotReview()
 	a.review.Comments = kept
 	a.reviewIndex = -1
 	a.saveReview()
@@ -397,6 +441,7 @@ func (a *App) addComment() {
 	path := target.Path
 	side := target.Side()
 	a.editComment(fmt.Sprintf("Comment · %s:%d", path, start), func(body string) {
+		a.snapshotReview()
 		a.ensureReviewHead()
 		c := a.review.Add(review.Comment{
 			Path:     path,
@@ -436,6 +481,7 @@ func (a *App) replyToComment() {
 	}
 	parent := *target
 	a.editComment(fmt.Sprintf("Reply · #%d %s:%d", parent.ID, parent.Path, parent.Line), func(body string) {
+		a.snapshotReview()
 		a.ensureReviewHead()
 		c := a.review.Add(review.Comment{
 			Parent:   parent.ID,
@@ -510,6 +556,7 @@ func (a *App) cycleCommentSeverity() {
 		a.footer.SetNotice("no comment on this line", true)
 		return
 	}
+	a.snapshotReview()
 	c.Severity = review.NextSeverity(c.Severity)
 	a.saveReview()
 	a.refreshMarks()
@@ -522,6 +569,7 @@ func (a *App) cycleCommentStatus() {
 		a.footer.SetNotice("no comment on this line", true)
 		return
 	}
+	a.snapshotReview()
 	c.Status = review.NextStatus(c.Status)
 	a.saveReview()
 	a.refreshMarks()
@@ -532,6 +580,7 @@ func (a *App) cycleVerdict() {
 	if a.review == nil {
 		return
 	}
+	a.snapshotReview()
 	a.review.Verdict = review.NextVerdict(a.review.Verdict)
 	a.saveReview()
 	a.footer.SetNotice("verdict: "+verdictLabel(a.review.Verdict), false)
@@ -565,6 +614,7 @@ func (a *App) jumpComment(delta int) {
 			continue
 		}
 		if lineNumber(line) == c.Line {
+			a.pushJump()
 			a.preview.SetCursor(i)
 			a.preview.EnterLineMode()
 			return

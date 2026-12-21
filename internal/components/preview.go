@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/bluespada/ranch"
 	"github.com/bluespada/sit/internal/state"
@@ -38,6 +39,7 @@ type PreviewComment struct {
 
 type previewRowRef struct {
 	lineIdx int
+	anchor  int
 	spans   []ranch.Span
 	boxed   bool
 	border  ranch.Color
@@ -61,9 +63,29 @@ type Preview struct {
 	refs          []previewRowRef
 	refsWrapped   []DiffLine
 	rangeAll      bool
+	clickMode     atomic.Bool
+	lastAnchor    int
+	lastCursor    int
+	lastRange     bool
 }
 
 func (p *Preview) SetRangeAll(enabled bool) { p.rangeAll = enabled }
+
+func (p *Preview) SetClickMode(enabled bool) { p.clickMode.Store(enabled) }
+
+func (p *Preview) ClickLine(src int) {
+	if !p.clickMode.Load() {
+		return
+	}
+	lines := p.state.Lines.Get()
+	if src < 0 || src >= len(lines) || !p.selectable(lines[src]) {
+		return
+	}
+	p.SetCursor(src)
+	if anchor := p.state.Anchor.Get(); anchor >= 0 {
+		p.applyRange(anchor, src)
+	}
+}
 
 func NewPreview(layout *state.Layout) *Preview {
 	return &Preview{
@@ -314,7 +336,32 @@ func (p *Preview) applyRange(anchor, cur int) {
 	p.state.Picked.Set(next)
 }
 
+func (p *Preview) SwapSelectionEnd() {
+	anchor := p.state.Anchor.Get()
+	if anchor < 0 {
+		return
+	}
+	cur := p.state.Cursor.Get()
+	p.state.Anchor.Set(cur)
+	p.SetCursor(anchor)
+	p.applyRange(cur, anchor)
+}
+
+func (p *Preview) Reselect() {
+	if !p.lastRange {
+		return
+	}
+	p.state.Anchor.Set(p.lastAnchor)
+	p.SetCursor(p.lastCursor)
+	p.applyRange(p.lastAnchor, p.lastCursor)
+}
+
 func (p *Preview) ClearSelection() {
+	if anchor := p.state.Anchor.Get(); anchor >= 0 {
+		p.lastAnchor = anchor
+		p.lastCursor = p.state.Cursor.Get()
+		p.lastRange = true
+	}
 	p.state.Anchor.Set(-1)
 	if len(p.state.Picked.Get()) > 0 {
 		p.state.Picked.Set(map[int]bool{})
@@ -751,18 +798,19 @@ func buildPreviewRefs(wrapped []DiffLine, boxes previewBoxes, rowWidth int) []pr
 		}
 		comments := boxes.groups[box]
 		border := boxBorderColor(comments)
-		refs = append(refs, previewRowRef{lineIdx: -1, spans: boxBorderRow(boxEdgeTop, rowWidth, border)})
+		anchor := wrapped[i].Src
+		refs = append(refs, previewRowRef{lineIdx: -1, anchor: anchor, spans: boxBorderRow(boxEdgeTop, rowWidth, border)})
 		for i < len(wrapped) && boxAt(wrapped[i].Src) == box {
 			refs = append(refs, previewRowRef{lineIdx: i, boxed: true, border: border})
 			i++
 		}
 		for _, thread := range commentThreads(comments) {
-			refs = append(refs, previewRowRef{lineIdx: -1, spans: boxBorderRow(boxEdgeSep, rowWidth, border)})
+			refs = append(refs, previewRowRef{lineIdx: -1, anchor: anchor, spans: boxBorderRow(boxEdgeSep, rowWidth, border)})
 			for _, row := range threadRows(thread, rowWidth, border) {
-				refs = append(refs, previewRowRef{lineIdx: -1, spans: row})
+				refs = append(refs, previewRowRef{lineIdx: -1, anchor: anchor, spans: row})
 			}
 		}
-		refs = append(refs, previewRowRef{lineIdx: -1, spans: boxBorderRow(boxEdgeBottom, rowWidth, border)})
+		refs = append(refs, previewRowRef{lineIdx: -1, anchor: anchor, spans: boxBorderRow(boxEdgeBottom, rowWidth, border)})
 	}
 	return refs
 }
@@ -883,6 +931,66 @@ func (p *Preview) maxScroll() int {
 	return max(len(refs)-previewInner(height), 0)
 }
 
+func (p *Preview) VisibleRows() int {
+	_, height := p.layout.Dimensions()
+	return max(previewInner(height), 1)
+}
+
+func (p *Preview) ViewportLine(where int) int {
+	wrapped, refs, _ := p.rows(p.state.Lines.Get(), p.state.Comments.Get())
+	if len(refs) == 0 {
+		return -1
+	}
+	inner := p.VisibleRows()
+	offset := clamp(p.state.ScrollPos.Get(), 0, max(len(refs)-inner, 0))
+	row := offset
+	switch where {
+	case 1:
+		row += inner / 2
+	case 2:
+		row += inner - 1
+	}
+	row = clamp(row, 0, len(refs)-1)
+	for i := row; i < len(refs); i++ {
+		if refs[i].lineIdx >= 0 && p.selectable(wrapped[refs[i].lineIdx]) {
+			return wrapped[refs[i].lineIdx].Src
+		}
+	}
+	for i := row; i >= 0; i-- {
+		if refs[i].lineIdx >= 0 && p.selectable(wrapped[refs[i].lineIdx]) {
+			return wrapped[refs[i].lineIdx].Src
+		}
+	}
+	return -1
+}
+
+func (p *Preview) PlaceCursor(where int) {
+	wrapped, refs, _ := p.rows(p.state.Lines.Get(), p.state.Comments.Get())
+	cur := p.state.Cursor.Get()
+	if cur < 0 {
+		return
+	}
+	row := -1
+	for i, ref := range refs {
+		if ref.lineIdx >= 0 && wrapped[ref.lineIdx].Src == cur {
+			row = i
+			break
+		}
+	}
+	if row < 0 {
+		return
+	}
+	inner := p.VisibleRows()
+	offset := row
+	switch where {
+	case 1:
+		offset = row - inner/2
+	case 2:
+		offset = row - inner + 1
+	}
+	p.state.ScrollPos.Set(clamp(offset, 0, max(len(refs)-inner, 0)))
+}
+
 func (p *Preview) contentWidth(lines []DiffLine) int {
 	return max(p.previewWidth()-2-gutterCols(gutterDigits(lines)), 1)
 }
@@ -978,16 +1086,25 @@ func (p *Preview) Render() ranch.Element {
 			Offset:    p.state.ScrollPos,
 			Row: func(i int) ranch.Element {
 				ref := refs[i]
-				if ref.lineIdx < 0 {
-					return ranch.Spans{
+				var row ranch.Element
+				target := ref.anchor
+				switch {
+				case ref.lineIdx < 0:
+					row = ranch.Spans{
 						Lines: [][]ranch.Span{ref.spans},
 						Style: ranch.TextStyle{Color: ranch.ColorHex(defaultFg)},
 					}
+				case ref.boxed:
+					target = wrapped[ref.lineIdx].Src
+					row = boxedDiffRow(wrapped[ref.lineIdx], rowWidth, digits, cursor, picked, ref.border)
+				default:
+					target = wrapped[ref.lineIdx].Src
+					row = diffRow(wrapped[ref.lineIdx], rowWidth, digits, cursor, picked)
 				}
-				if ref.boxed {
-					return boxedDiffRow(wrapped[ref.lineIdx], rowWidth, digits, cursor, picked, ref.border)
+				if p.clickMode.Load() && target >= 0 {
+					row = ranch.PointerRegion{Child: row, OnClick: func() { p.ClickLine(target) }}
 				}
-				return diffRow(wrapped[ref.lineIdx], rowWidth, digits, cursor, picked)
+				return row
 			},
 		}
 	}

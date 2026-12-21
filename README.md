@@ -177,6 +177,17 @@ Review mode (`R`):
   removed, and context lines; `v` again clears the selection). Entering review
   mode starts on the first diff line and the cursor skips file and hunk
   headers; untracked files render as a new-file diff and can be commented too.
+- `gg` / `G`: jump to the first or last diff line. Clicking a diff line or a
+  comment row focuses that line (mouse clicks are ignored outside review mode).
+- `ctrl+d` / `ctrl+u` half-page and `ctrl+f` / `ctrl+b` full-page cursor moves;
+  `H` / `M` / `L` jump to the top, middle, or bottom of the viewport; `zz` /
+  `zt` / `zb` place the cursor line center, top, or bottom.
+- `]h` / `[h` next or previous hunk; `]c` / `[c` next or previous comment.
+- `/` searches the diff for text (`n` / `N` next or previous match).
+- `ctrl+o` / `ctrl+i` jump back or forward through the jumplist; `''` returns to
+  the previous position; `m{a-z}` sets a mark and `'{a-z}` jumps to it.
+- `o` switches the selection end; `gv` reselects the last range.
+- `u` / `ctrl+r` undo or redo review edits (comments and verdict).
 - `c`: add a comment on the cursor line or selected block in a bordered
   multi-line popup (`enter` newline, `tab` or `ctrl+enter` saves, `esc`
   cancels).
@@ -184,7 +195,6 @@ Review mode (`R`):
   `parent` set to that comment.
 - `t`: cycle severity (`blocker`, `major`, `minor`, `nit`).
 - `r`: cycle status (`open`, `resolved`, `wontfix`).
-- `n` / `p`: jump to the next or previous comment.
 - `V`: cycle the review verdict.
 - `i`: review summary.
 - `e`: export the unified diff with inline comments.

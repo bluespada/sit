@@ -540,6 +540,7 @@ func (a *App) jumpHunk(lineIdx int) {
 	if !a.reviewMode.Load() && !a.lineMode.Load() {
 		a.toggleReviewMode()
 	}
+	a.pushJump()
 	a.preview.SelectNearest(lineIdx)
 }
 
@@ -643,6 +644,7 @@ func (a *App) setVerdict(arg string) {
 		a.footer.SetNotice("review: unknown verdict "+arg, true)
 		return
 	}
+	a.snapshotReview()
 	a.review.Verdict = v
 	a.saveReview()
 	a.footer.SetNotice("verdict: "+verdictLabel(v), false)

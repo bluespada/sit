@@ -90,38 +90,47 @@ type App struct {
 	menu     *components.Menu
 	cmdline  *components.CommandLine
 
-	previewSeq   atomic.Uint64
-	previewStop  func()
-	previewAfter func(d time.Duration, fn func()) (stop func())
-	lineMode     atomic.Bool
-	reviewMode   atomic.Bool
-	branchView   *ranch.Store[bool]
-	allBranches  []components.Branch
-	branchFilter string
-	worktreeDir  string
-	jobs         chan func()
-	stop         chan struct{}
-	watchMu      sync.Mutex
-	watchStart   bool
-	unmounted    bool
-	tickerStop   chan struct{}
-	watcher      *watch.Watcher
-	out          io.Writer
-	allCommits   []components.Commit
-	commitFilter string
-	review       *review.Review
-	reviewPath   string
-	gitDir       string
-	reviewSaved  string
-	reviewIndex  int
-	keys         *keymap
-	pending      string
-	pendingAt    time.Time
-	redoMu       sync.Mutex
-	redoHash     string
-	quickMu      sync.Mutex
-	quickKey     quickCacheKey
-	quickCache   *paletteRanker
+	previewSeq       atomic.Uint64
+	previewStop      func()
+	previewAfter     func(d time.Duration, fn func()) (stop func())
+	lineMode         atomic.Bool
+	reviewMode       atomic.Bool
+	branchView       *ranch.Store[bool]
+	allBranches      []components.Branch
+	branchFilter     string
+	worktreeDir      string
+	jobs             chan func()
+	stop             chan struct{}
+	watchMu          sync.Mutex
+	watchStart       bool
+	unmounted        bool
+	tickerStop       chan struct{}
+	watcher          *watch.Watcher
+	out              io.Writer
+	allCommits       []components.Commit
+	commitFilter     string
+	review           *review.Review
+	reviewPath       string
+	gitDir           string
+	reviewSaved      string
+	reviewIndex      int
+	reviewPending    byte
+	reviewSearch     string
+	reviewMarks      map[byte]int
+	reviewPrevPos    int
+	reviewHasPrev    bool
+	reviewUndo       []reviewSnapshot
+	reviewRedo       []reviewSnapshot
+	jumpBackStack    []int
+	jumpForwardStack []int
+	keys             *keymap
+	pending          string
+	pendingAt        time.Time
+	redoMu           sync.Mutex
+	redoHash         string
+	quickMu          sync.Mutex
+	quickKey         quickCacheKey
+	quickCache       *paletteRanker
 }
 
 func New(repo Repo, repoName string) (*App, error) {
@@ -385,6 +394,8 @@ func (a *App) startFilter() {
 }
 
 func (a *App) applyPreview(v previewData, reset bool) {
+	a.jumpBackStack = nil
+	a.jumpForwardStack = nil
 	if v.image != "" {
 		a.preview.SetImage(v.title, v.image)
 		a.refreshMarks()

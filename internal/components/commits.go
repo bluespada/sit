@@ -424,6 +424,7 @@ func (c *Commits) Render() ranch.Element {
 		index := i
 		return ranch.Box{
 			Style: boxStyle,
+			Draw:  paintRowFill,
 			OnClick: func() {
 				if c.onSelect != nil {
 					c.onSelect(index)
