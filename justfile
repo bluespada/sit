@@ -18,5 +18,8 @@ build:
     mkdir -p build
     go build -trimpath -ldflags="-s -w" -o build/sit ./cmd
 
+build-install: build
+    install -Dm755 build/sit "${BIN_DIR:-$HOME/.local/bin}/sit"
+
 run *args:
     go run ./cmd {{args}}
