@@ -7,12 +7,16 @@ import (
 	"time"
 
 	"github.com/bluespada/ranch"
+	kit "github.com/bluespada/ranch-ui-kit/components"
 	"github.com/bluespada/sit/internal/state"
 	"github.com/bluespada/sit/internal/util/git"
 )
 
 func collectText(e ranch.Element, out *[]string) {
 	switch v := e.(type) {
+	case pillTitle:
+		*out = append(*out, v.label)
+		collectText(v.box, out)
 	case ranch.Box:
 		for _, child := range v.Children {
 			collectText(child, out)
@@ -37,6 +41,12 @@ func collectText(e ranch.Element, out *[]string) {
 		}
 	case ranch.Input:
 		*out = append(*out, "input:"+v.Value)
+	case kit.Badge:
+		*out = append(*out, v.Text)
+	case kit.Hints:
+		for _, item := range v.Items {
+			*out = append(*out, item.Key+item.Label)
+		}
 	}
 }
 
@@ -136,8 +146,8 @@ func TestFilesRenderShouldAutoHideScrollBar(t *testing.T) {
 	if !ok {
 		t.Fatal("no scroll view in files panel")
 	}
-	if view.Style.ScrollBar != ranch.ScrollBarThin {
-		t.Fatalf("scrollbar = %v, want thin", view.Style.ScrollBar)
+	if view.Style.ScrollBarCustom.Paint == nil || view.Style.ScrollBarCustom.Width != 1 {
+		t.Fatalf("scrollbar custom = %+v, want one-column thin bar", view.Style.ScrollBarCustom)
 	}
 	if view.Style.HideAfter != scrollBarIdle {
 		t.Fatalf("hide after = %v, want %v", view.Style.HideAfter, scrollBarIdle)
@@ -290,6 +300,8 @@ func TestCommitsRenderShouldColorPushedGreenAndUnpushedYellow(t *testing.T) {
 
 func rowColorOf(e ranch.Element, text string) (ranch.Color, bool) {
 	switch v := e.(type) {
+	case pillTitle:
+		return rowColorOf(v.box, text)
 	case ranch.ScrollView:
 		return rowColorOf(v.Child, text)
 	case ranch.ListView:
@@ -316,6 +328,8 @@ func rowColorOf(e ranch.Element, text string) (ranch.Color, bool) {
 
 func rowStyleOf(e ranch.Element, text string) (ranch.TextStyle, bool) {
 	switch v := e.(type) {
+	case pillTitle:
+		return rowStyleOf(v.box, text)
 	case ranch.ScrollView:
 		return rowStyleOf(v.Child, text)
 	case ranch.ListView:
@@ -373,6 +387,8 @@ func TestCommitsRenderShouldShowGraphPrefix(t *testing.T) {
 
 func collectLineSpans(e ranch.Element, out *[]ranch.Span) {
 	switch v := e.(type) {
+	case pillTitle:
+		collectLineSpans(v.box, out)
 	case ranch.Box:
 		for _, child := range v.Children {
 			collectLineSpans(child, out)
@@ -505,13 +521,15 @@ func TestPreviewRenderShouldVirtualizeRowsWithListView(t *testing.T) {
 	if list.Offset != preview.state.ScrollPos {
 		t.Fatal("list should share the preview offset store")
 	}
-	if list.Style.HideAfter != scrollBarIdle || list.Style.ScrollBar != ranch.ScrollBarThin {
+	if list.Style.HideAfter != scrollBarIdle || list.Style.ScrollBarCustom.Paint == nil {
 		t.Fatalf("style = %+v, want thin auto-hide scrollbar", list.Style)
 	}
 }
 
 func findPreviewList(e ranch.Element) (ranch.ListView, bool) {
 	switch v := e.(type) {
+	case pillTitle:
+		return findPreviewList(v.box)
 	case ranch.ListView:
 		return v, true
 	case ranch.Box:
@@ -781,16 +799,58 @@ func TestCommentEditorShouldRenderAndRequireBody(t *testing.T) {
 	}
 }
 
-func TestHeaderRenderShouldShowHeadAndSync(t *testing.T) {
-	header := NewHeader(state.NewLayout())
+func TestHeaderRenderShouldReserveTabBarHeight(t *testing.T) {
+	layout := state.NewLayout()
+	layout.Width.Set(120)
+	header := NewHeader(layout)
 	header.Set(HeaderInfo{RepoName: "demo", Branch: "main", Head: "abc1234", Upstream: "origin/main", Ahead: 2})
 
-	got := rendered(header.Render())
+	box, ok := header.Render().(ranch.Box)
 
-	for _, want := range []string{"demo", "main", "abc1234", "↑2 to push"} {
+	if !ok {
+		t.Fatalf("header render = %T, want ranch.Box", header.Render())
+	}
+	if box.Style.Height != 2 {
+		t.Fatalf("header height = %d, want 2", box.Style.Height)
+	}
+	if got := rendered(header.Render()); !strings.Contains(got, "demo") || !strings.Contains(got, "◖") || !strings.Contains(got, "◗") {
+		t.Fatalf("header tab pill missing:\n%s", got)
+	}
+}
+
+func TestFooterRenderShouldShowStatusInfoBeforeShortcuts(t *testing.T) {
+	layout := state.NewLayout()
+	layout.Width.Set(160)
+	footer := NewFooter(layout, nil, nil)
+	footer.SetInfo(HeaderInfo{RepoName: "demo", Branch: "main", Head: "abc1234", Upstream: "origin/main", Ahead: 2, Unstaged: 3})
+
+	got := rendered(footer.Render())
+
+	for _, want := range []string{"main", "abc12…", "↑2", "○3"} {
 		if !strings.Contains(got, want) {
-			t.Fatalf("header missing %q:\n%s", want, got)
+			t.Fatalf("footer missing %q:\n%s", want, got)
 		}
+	}
+	if strings.Index(got, "○3") > strings.Index(got, "? shortcuts") {
+		t.Fatalf("status info should come before shortcuts:\n%s", got)
+	}
+}
+
+func TestFooterStatusInfoShouldTruncateLongText(t *testing.T) {
+	layout := state.NewLayout()
+	layout.Width.Set(160)
+	footer := NewFooter(layout, nil, nil)
+	footer.SetInfo(HeaderInfo{Branch: "feature/very-long-branch", Head: "abcdef1234", Upstream: "origin/main"})
+
+	got := rendered(footer.Render())
+
+	for _, want := range []string{"featu…", "abcde…", "✓"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("footer missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "feature/") || strings.Contains(got, "abcdef1") {
+		t.Fatalf("footer should truncate long text:\n%s", got)
 	}
 }
 
@@ -870,6 +930,9 @@ func TestPanelShouldShrinkToContent(t *testing.T) {
 }
 
 func findPanelBox(e ranch.Element) (ranch.Box, bool) {
+	if titled, ok := e.(pillTitle); ok {
+		return titled.box, true
+	}
 	box, ok := e.(ranch.Box)
 	if !ok {
 		return ranch.Box{}, false
@@ -919,6 +982,8 @@ func TestFilesRenderShouldMergeTrackedAndUntrackedWithoutHeaders(t *testing.T) {
 
 func fileRowStyles(e ranch.Element, name string) (code, text ranch.TextStyle, bg ranch.Color, ok bool) {
 	switch v := e.(type) {
+	case pillTitle:
+		return fileRowStyles(v.box, name)
 	case ranch.ScrollView:
 		return fileRowStyles(v.Child, name)
 	case ranch.ListView:
@@ -1007,6 +1072,8 @@ func TestFilesMarkShouldTrackSelectedFileAndShowMarker(t *testing.T) {
 
 func rowBackgroundOf(e ranch.Element, text string) ranch.Color {
 	switch v := e.(type) {
+	case pillTitle:
+		return rowBackgroundOf(v.box, text)
 	case ranch.ScrollView:
 		return rowBackgroundOf(v.Child, text)
 	case ranch.ListView:
@@ -1162,6 +1229,8 @@ func TestHelpModalKeysShouldConsumeAndClose(t *testing.T) {
 
 func findFirstScroll(e ranch.Element) (ranch.ListView, bool) {
 	switch v := e.(type) {
+	case pillTitle:
+		return findFirstScroll(v.box)
 	case ranch.Box:
 		for _, child := range v.Children {
 			if s, ok := findFirstScroll(child); ok {
@@ -1371,13 +1440,9 @@ func TestBranchViewRenderShouldShowGraphSymbols(t *testing.T) {
 			t.Fatalf("branch view missing %q:\n%s", want, got)
 		}
 	}
-	box, ok := view.Render().(ranch.Box)
-	if !ok {
-		t.Fatal("branch view is not a box")
-	}
-	outline, ok := box.Style.Border.(ranch.BorderOutline)
-	if !ok || outline.BorderLabel != "Branches · 3" {
-		t.Fatalf("branch view title = %q, want Branches · 3", outline.BorderLabel)
+	titled, ok := view.Render().(pillTitle)
+	if !ok || titled.label != "Branches · 3" {
+		t.Fatalf("branch view title = %+v, want Branches · 3", view.Render())
 	}
 }
 
@@ -1411,5 +1476,28 @@ func TestCreateEditorShouldRequireName(t *testing.T) {
 	editor.OnKey(ranch.Key{Code: ranch.KeyEnter})
 	if got := editor.Error.Get(); got != "name is required" {
 		t.Fatalf("error = %q, want name is required", got)
+	}
+}
+
+func TestHighlightBranchLogShouldShowGraphPillsAndColumns(t *testing.T) {
+	entries := []git.LogEntry{{
+		Hash:    "85f160d1234",
+		Parents: []string{"p1"},
+		Refs:    "HEAD -> main, tag: v0.7.0",
+		Author:  "Grace Hopper",
+		Date:    "2026-08-01 18:54",
+		Subject: "Merge release/0.7",
+	}}
+
+	lines := HighlightBranchLog(entries, 120)
+
+	if len(lines) != 1 {
+		t.Fatalf("lines = %d, want 1", len(lines))
+	}
+	text := lines[0].Text()
+	for _, want := range []string{"◖", "main", "v0.7.0", "Merge release/0.7", "Grace Hopper", "2026-08-01 18:54", "85f160d"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("log line missing %q: %q", want, text)
+		}
 	}
 }

@@ -64,6 +64,11 @@ var defaultBindings = []keyBinding{
 	{"preview_up", []string{"shift+k", "pgup"}},
 	{"range_down", []string{"shift+down"}},
 	{"range_up", []string{"shift+up"}},
+	{"tab_new", []string{"ctrl+t"}},
+	{"tab_close", []string{"ctrl+w"}},
+	{"tab_prev", []string{"shift+h"}},
+	{"tab_next", []string{"shift+l"}},
+	{"settings", []string{"ctrl+,"}},
 }
 
 var actionLabels = map[string]string{
@@ -111,6 +116,11 @@ var actionLabels = map[string]string{
 	"preview_up":      "scroll diff up",
 	"range_down":      "mark range down",
 	"range_up":        "mark range up",
+	"tab_new":         "open project",
+	"tab_close":       "close project tab",
+	"tab_prev":        "previous project",
+	"tab_next":        "next project",
+	"settings":        "settings",
 }
 
 type keymap struct {
@@ -531,6 +541,16 @@ func (a *App) runAction(action string) bool {
 		a.extendMark(1)
 	case "range_up":
 		a.extendMark(-1)
+	case "tab_new":
+		a.openProjectPrompt()
+	case "tab_close":
+		a.closeTab()
+	case "tab_prev":
+		a.cycleTab(-1)
+	case "tab_next":
+		a.cycleTab(1)
+	case "settings":
+		a.openSettings()
 	default:
 		return false
 	}

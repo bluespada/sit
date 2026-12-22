@@ -130,7 +130,7 @@ func (c *CommandLine) Suggestions(width, maxRows int) (ranch.Element, int, bool)
 		Style: ranch.BoxStyle{
 			Width:      width,
 			Border:     ranch.BorderOutline{Variant: ranch.BorderVariantRounded},
-			Color:      ranch.ColorCyan,
+			Color:      borderActiveColor,
 			Background: ranch.ColorHex(helpBackground),
 		},
 		Children: rows,

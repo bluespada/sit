@@ -269,6 +269,7 @@ func (a *App) toggleReviewMode() {
 	a.jumpBackStack = nil
 	a.jumpForwardStack = nil
 	a.reviewMode.Store(true)
+	a.preview.SetFocused(true)
 	a.footer.SetMode("REVIEW")
 	a.refreshHints()
 	a.footer.ClearNotice()
@@ -289,6 +290,7 @@ func (a *App) reviewSelectedFile() {
 
 func (a *App) exitReviewMode() {
 	a.reviewMode.Store(false)
+	a.preview.SetFocused(a.lineMode.Load())
 	a.preview.SetRangeAll(false)
 	a.preview.SetClickMode(false)
 	a.preview.ExitLineMode()

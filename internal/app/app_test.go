@@ -138,6 +138,18 @@ func (f *fakeRepo) BranchLog(name string) (string, error) {
 	return "log " + name, nil
 }
 
+func (f *fakeRepo) BranchLogEntries(name string) ([]git.LogEntry, error) {
+	f.record("branchlog " + name)
+	return []git.LogEntry{{
+		Hash:    "abc1234def",
+		Parents: []string{"p1"},
+		Refs:    "HEAD -> " + name,
+		Author:  "Grace Hopper",
+		Date:    "2026-08-01 18:54",
+		Subject: "log " + name,
+	}}, nil
+}
+
 func (f *fakeRepo) ReadImage(path string) (string, error) {
 	f.record("readimage " + path)
 	if f.imageData != "" {
@@ -466,7 +478,7 @@ func TestTabShouldCycleFocusAndSwitchPreview(t *testing.T) {
 	app := mustNewApp(t, newFakeRepo())
 
 	press(t, app, ranch.KeyTab)
-	if focusOf(app) != state.FocusBranches || previewText(app) != "log main\n" {
+	if focusOf(app) != state.FocusBranches || !strings.Contains(previewText(app), "log main") {
 		t.Fatalf("after tab focus=%v preview=%q", focusOf(app), previewText(app))
 	}
 
@@ -767,7 +779,7 @@ func TestScrollPreviewShouldClampToContent(t *testing.T) {
 
 func previewInnerForTest() int { return max(bodyHeightForTest()-2, 1) }
 
-func bodyHeightForTest() int { return max(30-2, 3) }
+func bodyHeightForTest() int { return max(30-3, 3) }
 
 func TestResizeSidebarShouldClampWidth(t *testing.T) {
 	app := mustNewApp(t, newFakeRepo())
@@ -1079,7 +1091,7 @@ func TestSidebarShouldHaveNoDividerColumn(t *testing.T) {
 	h := rentest.Render(t, app, rentest.Size{Width: 160, Height: 30})
 	defer h.Close()
 
-	row := strings.Split(h.Text(), "\n")[1]
+	row := strings.Split(h.Text(), "\n")[2]
 	runes := []rune(row)
 	if got := string(runes[state.DefaultSidebarWidth-1 : state.DefaultSidebarWidth+1]); got != "╮╭" {
 		t.Fatalf("columns at the sidebar edge = %q, want adjacent panel borders", got)
@@ -3004,5 +3016,22 @@ func TestBranchMenuShouldRemoveWorktree(t *testing.T) {
 
 	if !repo.hasCall("worktreeremove /repo/.worktree/dev false") {
 		t.Fatalf("calls = %q, want worktreeremove", repo.calls)
+	}
+}
+
+func TestSettingsShouldOpenMoveAndClose(t *testing.T) {
+	app := mustNewApp(t, newFakeRepo())
+
+	press(t, app, ',', ranch.ModCtrl)
+	if !app.settings.Get() {
+		t.Fatal("ctrl+, should open settings")
+	}
+	press(t, app, 'j')
+	if _, ok := app.settingsUI.Selected(); !ok {
+		t.Fatal("settings selection should be set")
+	}
+	press(t, app, ranch.KeyEsc)
+	if app.settings.Get() {
+		t.Fatal("esc should close settings")
 	}
 }

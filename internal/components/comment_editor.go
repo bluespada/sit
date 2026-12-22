@@ -53,7 +53,7 @@ func (c *CommentEditor) Render() ranch.Element {
 			Style: ranch.BoxStyle{
 				Width:   max(modalWidth(64)-6, 10),
 				Border:  ranch.BorderOutline{BorderLabel: "Comment", Variant: ranch.BorderVariantRounded},
-				Color:   ranch.ColorCyan,
+				Color:   borderActiveColor,
 				Padding: ranch.Padding{Left: 1, Right: 1},
 			},
 			Children: []ranch.Element{
@@ -94,7 +94,7 @@ func (c *CommentEditor) Render() ranch.Element {
 			Width:      modalWidth(64),
 			Padding:    ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			Border:     ranch.BorderOutline{BorderLabel: c.Title, Variant: ranch.BorderVariantRounded},
-			Color:      ranch.ColorCyan,
+			Color:      borderActiveColor,
 			Background: ranch.ColorHex(helpBackground),
 		},
 		Children: children,

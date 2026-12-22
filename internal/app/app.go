@@ -13,6 +13,7 @@ import (
 	"github.com/bluespada/ranch"
 	"github.com/bluespada/sit/internal/components"
 	"github.com/bluespada/sit/internal/config"
+	"github.com/bluespada/sit/internal/projects"
 	"github.com/bluespada/sit/internal/review"
 	"github.com/bluespada/sit/internal/state"
 	"github.com/bluespada/sit/internal/util/git"
@@ -37,6 +38,7 @@ type Repo interface {
 	Diff(change git.Change) (string, error)
 	Show(hash string) (string, error)
 	BranchLog(name string) (string, error)
+	BranchLogEntries(name string) ([]git.LogEntry, error)
 	ReadImage(path string) (string, error)
 	Stage(path string) error
 	Unstage(path string) error
@@ -99,6 +101,7 @@ type App struct {
 	allBranches      []components.Branch
 	branchFilter     string
 	worktreeDir      string
+	colorscheme      string
 	jobs             chan func()
 	stop             chan struct{}
 	watchMu          sync.Mutex
@@ -131,6 +134,17 @@ type App struct {
 	quickMu          sync.Mutex
 	quickKey         quickCacheKey
 	quickCache       *paletteRanker
+	history          *projects.History
+	home             *ranch.Store[bool]
+	homeCursor       *ranch.Store[int]
+	homeNotice       *ranch.Store[string]
+	projects         []projectTab
+	active           int
+	renderTick       *ranch.Store[int]
+	cwd              string
+	cfg              config.Config
+	settings         *ranch.Store[bool]
+	settingsUI       *components.Settings
 }
 
 func New(repo Repo, repoName string) (*App, error) {
@@ -142,32 +156,32 @@ func NewAsync(repo Repo, repoName string) (*App, error) {
 }
 
 func newApp(repo Repo, repoName string, eager bool) (*App, error) {
-	a := &App{repo: repo, repoName: repoName, layout: state.NewLayout(), out: os.Stdout}
+	a := &App{
+		repo:       repo,
+		repoName:   repoName,
+		layout:     state.NewLayout(),
+		out:        os.Stdout,
+		home:       ranch.NewStore(false),
+		homeCursor: ranch.NewStore(0),
+		homeNotice: ranch.NewStore(""),
+		renderTick: ranch.NewStore(0),
+		history:    projects.Load(),
+		settings:   ranch.NewStore(false),
+	}
 	a.previewAfter = func(d time.Duration, fn func()) func() {
 		timer := time.AfterFunc(d, fn)
 		return func() { timer.Stop() }
 	}
-	a.header = components.NewHeader(a.layout)
-	a.files = components.NewFiles(a.layout, a.selectFile)
-	a.branches = components.NewBranches(a.layout, a.selectBranch)
-	a.branchVw = components.NewBranchView(a.layout, a.selectBranch)
-	a.branchView = ranch.NewStore(false)
-	a.commits = components.NewCommits(a.layout, a.selectCommit)
-	a.preview = components.NewPreview(a.layout)
-	a.footer = components.NewFooter(a.layout, a.SetDraft, a.toggleHelp)
-	a.menu = components.NewMenu()
-	a.cmdline = components.NewCommandLine(a.commandLineItems)
-	a.reviewIndex = -1
-	a.keys = buildKeymap(nil)
-
+	a.initUI()
 	gitDir, _ := a.repo.GitDir()
 	a.gitDir = gitDir
-	cfg, cfgErr := config.Load(gitDir)
-	components.ApplyTheme(cfg.Theme)
-	components.SetCommitGraphStyle(cfg.Graph)
-	a.worktreeDir = cfg.WorktreeRoot()
-	a.keys = buildKeymapWithLeader(cfg.Keys, cfg.Leader)
-
+	a.loadConfig()
+	a.projects = []projectTab{{Path: a.repo.Root(), Name: repoName}}
+	a.active = 0
+	a.syncTabs()
+	if root := a.repo.Root(); root != "" {
+		a.history.Touch(root)
+	}
 	loadErr := a.loadReview()
 	if eager {
 		a.refreshCore()
@@ -175,9 +189,6 @@ func newApp(repo Repo, repoName string, eager bool) (*App, error) {
 	a.refreshHints()
 	if loadErr != nil {
 		a.footer.SetNotice("review: "+loadErr.Error(), true)
-	}
-	if cfgErr != nil {
-		a.footer.SetNotice("config: "+cfgErr.Error(), true)
 	}
 	if !eager {
 		a.footer.SetNotice(loadingNotice, false)
@@ -188,6 +199,9 @@ func newApp(repo Repo, repoName string, eager bool) (*App, error) {
 const loadingNotice = "loading repository…"
 
 func (a *App) Start() {
+	if a.home.Get() {
+		return
+	}
 	a.run(func() {
 		if a.footer.Notice().Text == loadingNotice {
 			a.footer.ClearNotice()
@@ -254,6 +268,7 @@ func (a *App) refreshCore() {
 		Untracked: untracked,
 	})
 	a.files.SetChanges(status.Changes)
+	a.footer.SetInfo(a.header.Info())
 	worktrees, _ := a.repo.Worktrees()
 	wtOf := map[string]string{}
 	for _, wt := range worktrees {
@@ -515,12 +530,12 @@ func (a *App) buildPreview() previewData {
 	case state.FocusBranches:
 		if b, ok := a.branches.Selected(); ok {
 			title := "Log · " + b.Name
-			text, err := a.repo.BranchLog(b.Name)
+			entries, err := a.repo.BranchLogEntries(b.Name)
 			if err != nil {
 				a.footer.SetNotice(err.Error(), true)
 				return previewData{title: title}
 			}
-			return previewData{title: title, lines: components.HighlightDiff(text, "")}
+			return previewData{title: title, lines: components.HighlightBranchLog(entries, a.preview.ContentWidth())}
 		}
 	case state.FocusCommits:
 		if c, ok := a.commits.Selected(); ok {
@@ -950,6 +965,7 @@ func (a *App) toggleLineMode() {
 	a.preview.SetRangeAll(false)
 	a.preview.EnterLineMode()
 	a.lineMode.Store(true)
+	a.preview.SetFocused(true)
 	a.footer.SetMode("STAGE")
 	a.refreshHints()
 	a.footer.ClearNotice()
@@ -958,6 +974,7 @@ func (a *App) toggleLineMode() {
 func (a *App) exitLineMode() {
 	a.lineMode.Store(false)
 	a.preview.ExitLineMode()
+	a.preview.SetFocused(a.reviewMode.Load())
 	a.footer.SetMode("")
 	a.refreshHints()
 	a.footer.ClearNotice()
@@ -1100,6 +1117,12 @@ func (a *App) applyLineDiscard() {
 }
 
 func (a *App) OnKey(key ranch.Key) bool {
+	if a.home.Get() {
+		return a.homeKey(key)
+	}
+	if a.settings.Get() {
+		return a.settingsKey(key)
+	}
 	if a.cmdline.Active.Get() {
 		return a.cmdlineKey(key)
 	}

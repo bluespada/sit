@@ -516,26 +516,19 @@ func panel(focus state.Focus, focused bool, label string, count int, row func(in
 	if label == "" {
 		label = focus.Title()
 	}
-	if focused {
-		label = "▸ " + label
-	}
-	border := ranch.BorderOutline{BorderLabel: label, Variant: ranch.BorderVariantRounded}
-	color := ranch.ColorBrightBlack
-	if focused {
-		color = ranch.ColorCyan
-	}
-	return ranch.Box{
+	color := panelBorder(focused)
+	box := ranch.Box{
 		Style: ranch.BoxStyle{
 			Height: height,
-			Border: border,
+			Border: ranch.BorderOutline{Variant: ranch.BorderVariantRounded},
 			Color:  color,
 		},
 		Children: []ranch.Element{
 			ranch.ListView{
 				Style: ranch.ScrollStyle{
-					Height:    max(height-2, 1),
-					ScrollBar: ranch.ScrollBarThin,
-					HideAfter: scrollBarIdle,
+					Height:          max(height-2, 1),
+					ScrollBarCustom: thinScrollBar(),
+					HideAfter:       scrollBarIdle,
 				},
 				Count:     count,
 				RowHeight: 1,
@@ -544,6 +537,7 @@ func panel(focus state.Focus, focused bool, label string, count int, row func(in
 			},
 		},
 	}
+	return titledBox(label, color, box)
 }
 
 type treeNode struct {

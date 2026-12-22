@@ -23,6 +23,7 @@ type PreviewState struct {
 	Picked    *ranch.Store[map[int]bool]
 	Marks     *ranch.Store[map[int]int]
 	Comments  *ranch.Store[[]PreviewComment]
+	Focused   *ranch.Store[bool]
 }
 
 type PreviewComment struct {
@@ -101,11 +102,19 @@ func NewPreview(layout *state.Layout) *Preview {
 			Picked:    ranch.NewStore(map[int]bool{}),
 			Marks:     ranch.NewStore(map[int]int{}),
 			Comments:  ranch.NewStore[[]PreviewComment](nil),
+			Focused:   ranch.NewStore(false),
 		},
 	}
 }
 
 func (p *Preview) Title() string { return p.state.Title.Get() }
+
+func (p *Preview) SetFocused(focused bool) {
+	if p.state.Focused.Get() == focused {
+		return
+	}
+	p.state.Focused.Set(focused)
+}
 
 func (p *Preview) Offset() int { return p.state.ScrollPos.Get() }
 
@@ -815,6 +824,10 @@ func buildPreviewRefs(wrapped []DiffLine, boxes previewBoxes, rowWidth int) []pr
 	return refs
 }
 
+func (p *Preview) ContentWidth() int {
+	return max(p.previewWidth()-3, 4)
+}
+
 func (p *Preview) previewWidth() int {
 	width, _ := p.layout.Dimensions()
 	sidebarWidth := SidebarWidth(width, p.layout.SidebarWidth.Get())
@@ -1044,6 +1057,7 @@ func (p *Preview) Render() ranch.Element {
 	stats := p.state.Stats.Use()
 	lines := p.state.Lines.Use()
 	image := p.state.Image.Use()
+	focused := p.state.Focused.Use()
 	width := p.layout.Width.Use()
 	height := p.layout.Height.Use()
 	sidebarWidth := SidebarWidth(width, p.layout.SidebarWidth.Use())
@@ -1077,9 +1091,9 @@ func (p *Preview) Render() ranch.Element {
 		digits := gutterDigits(wrapped)
 		child = ranch.ListView{
 			Style: ranch.ScrollStyle{
-				Height:    inner,
-				ScrollBar: ranch.ScrollBarThin,
-				HideAfter: scrollBarIdle,
+				Height:          inner,
+				ScrollBarCustom: thinScrollBar(),
+				HideAfter:       scrollBarIdle,
 			},
 			Count:     len(refs),
 			RowHeight: 1,
@@ -1108,16 +1122,16 @@ func (p *Preview) Render() ranch.Element {
 			},
 		}
 	}
-	return ranch.Box{
+	box := ranch.Box{
 		Style: ranch.BoxStyle{
 			Width:  previewWidth,
 			Height: bodyHeight(height),
 			Border: ranch.BorderOutline{
-				BorderLabel: label,
-				Variant:     ranch.BorderVariantRounded,
+				Variant: ranch.BorderVariantRounded,
 			},
-			Color: ranch.ColorBrightBlack,
+			Color: panelBorder(focused),
 		},
 		Children: []ranch.Element{child},
 	}
+	return titledBox(label, panelBorder(focused), box)
 }

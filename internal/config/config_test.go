@@ -19,7 +19,7 @@ func TestLoadShouldReturnZeroConfigWhenFileMissing(t *testing.T) {
 
 func TestLoadShouldReadThemeAndKeys(t *testing.T) {
 	dir := t.TempDir()
-	data := `{"theme":{"added":"#000000"},"keys":{"stage":"enter"}}`
+	data := `{"theme":{"added":"#000000"},"keys":{"stage":"enter"},"colorscheme":"tokyo-night"}`
 	if err := os.WriteFile(filepath.Join(dir, "sit.json"), []byte(data), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
@@ -29,7 +29,7 @@ func TestLoadShouldReadThemeAndKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.Theme["added"] != "#000000" || cfg.Keys["stage"] != "enter" {
+	if cfg.Theme["added"] != "#000000" || cfg.Keys["stage"] != "enter" || cfg.Colorscheme != "tokyo-night" {
 		t.Fatalf("cfg = %+v", cfg)
 	}
 }

@@ -20,15 +20,15 @@ func (v *TextView) Render() ranch.Element {
 			Height:     20,
 			Padding:    ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			Border:     ranch.BorderOutline{BorderLabel: v.Title, Variant: ranch.BorderVariantRounded},
-			Color:      ranch.ColorCyan,
+			Color:      borderActiveColor,
 			Background: ranch.ColorHex(helpBackground),
 		},
 		Children: []ranch.Element{
 			ranch.ScrollView{
 				Style: ranch.ScrollStyle{
-					Height:    16,
-					ScrollBar: ranch.ScrollBarThin,
-					HideAfter: scrollBarIdle,
+					Height:          16,
+					ScrollBarCustom: thinScrollBar(),
+					HideAfter:       scrollBarIdle,
 				},
 				Child: ranch.Text{
 					Style: ranch.TextStyle{Wrap: ranch.WrapStyle{SoftWrap: true}},

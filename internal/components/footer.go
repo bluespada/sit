@@ -30,6 +30,7 @@ type FooterState struct {
 	Leader      *ranch.Store[string]
 	LeaderHints *ranch.Store[string]
 	Mode        *ranch.Store[string]
+	Info        *ranch.Store[HeaderInfo]
 }
 
 type Footer struct {
@@ -65,6 +66,7 @@ func NewFooter(layout *state.Layout, onDraftChange func(string), onToggleHelp fu
 			Leader:      ranch.NewStore(""),
 			LeaderHints: ranch.NewStore(""),
 			Mode:        ranch.NewStore(""),
+			Info:        ranch.NewStore(HeaderInfo{}),
 		},
 	}
 }
@@ -131,6 +133,13 @@ func (f *Footer) SetLeader(name, hints string) {
 
 func (f *Footer) SetMode(mode string) { f.state.Mode.Set(mode) }
 
+func (f *Footer) SetInfo(info HeaderInfo) {
+	if f.state.Info.Get() == info {
+		return
+	}
+	f.state.Info.Set(info)
+}
+
 func (f *Footer) Render() ranch.Element {
 	editing := f.state.Editing.Use()
 	draft := f.state.Draft.Use()
@@ -139,6 +148,7 @@ func (f *Footer) Render() ranch.Element {
 	leader := f.state.Leader.Use()
 	leaderHints := f.state.LeaderHints.Use()
 	mode := f.state.Mode.Use()
+	info := f.state.Info.Use()
 	focus := f.layout.Focus.Use()
 	width := f.layout.Width.Use()
 	var inner ranch.Element
@@ -168,7 +178,7 @@ func (f *Footer) Render() ranch.Element {
 			content = hintLine(hintSpans(hints))
 		}
 		_ = bodyText
-		inner = statusRow(label, content, width, f.onToggleHelp)
+		inner = statusRow(label, content, width, info, f.onToggleHelp)
 	}
 	return ranch.Box{
 		Style: ranch.BoxStyle{
@@ -207,6 +217,8 @@ func commitInput(draft string, onDraftChange func(string)) ranch.Element {
 	}
 }
 
+const footerPaddingX = 2
+
 func hintSpans(hints []string) []ranch.Span {
 	spans := make([]ranch.Span, 0, len(hints)*3+1)
 	spans = append(spans, ranch.Span{Text: " ", Style: ranch.TextStyle{Color: ranch.ColorHex(hintColor)}})
@@ -230,44 +242,133 @@ func hintLine(spans []ranch.Span) ranch.Element {
 	}
 }
 
-const footerPaddingX = 2
+type statusPart struct {
+	spans []ranch.Span
+	width int
+}
 
-func statusRow(label string, content ranch.Element, width int, onToggleHelp func()) ranch.Element {
+func textStatusPart(text string, style ranch.TextStyle) statusPart {
+	return statusPart{
+		spans: []ranch.Span{{Text: text, Style: style}},
+		width: ranch.StringWidth(text),
+	}
+}
+
+func branchStatusPart(info HeaderInfo) statusPart {
+	pill := ranch.ColorHex(branchPillBg)
+	label := truncateText(branchLabel(info), 6)
+	return statusPart{
+		spans: []ranch.Span{
+			{Text: "◖", Style: ranch.TextStyle{Color: pill}},
+			{Text: " " + label + " ", Style: ranch.TextStyle{Bold: true, Color: ranch.ColorCyan, Background: pill}},
+			{Text: "◗", Style: ranch.TextStyle{Color: pill}},
+		},
+		width: ranch.StringWidth(label) + 4,
+	}
+}
+
+func truncateText(text string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	if ranch.StringWidth(text) <= limit {
+		return text
+	}
+	runes := []rune(text)
+	for len(runes) > 0 && ranch.StringWidth(string(runes))+1 > limit {
+		runes = runes[:len(runes)-1]
+	}
+	return string(runes) + "…"
+}
+
+func statusInfo(info HeaderInfo, budget int) (ranch.Element, int) {
+	if budget <= 0 || info == (HeaderInfo{}) {
+		return nil, 0
+	}
+	parts := make([]statusPart, 0, 4)
+	parts = append(parts, branchStatusPart(info))
+	if info.Head != "" && !info.Unborn {
+		parts = append(parts, textStatusPart(truncateText(info.Head, 6), ranch.TextStyle{Color: ranch.ColorHex(headerDim)}))
+	}
+	parts = append(parts, textStatusPart(truncateText(syncLabel(info), 6), ranch.TextStyle{Color: syncColor(info)}))
+	if counts := changeCounts(info); counts != "" {
+		parts = append(parts, textStatusPart(counts, ranch.TextStyle{Color: ranch.ColorHex(headerDim)}))
+	}
+	chosen := make([]bool, len(parts))
+	used := 0
+	for _, index := range []int{0, 2, 1, 3} {
+		if index >= len(parts) {
+			continue
+		}
+		gap := 0
+		if used > 0 {
+			gap = 2
+		}
+		if used+gap+parts[index].width > budget {
+			continue
+		}
+		chosen[index] = true
+		used += gap + parts[index].width
+	}
+	if used == 0 {
+		return nil, 0
+	}
+	spans := make([]ranch.Span, 0, len(parts)*3)
+	for i, part := range parts {
+		if !chosen[i] {
+			continue
+		}
+		if len(spans) > 0 {
+			spans = append(spans, ranch.Span{Text: "  "})
+		}
+		spans = append(spans, part.spans...)
+	}
+	return ranch.Spans{Lines: [][]ranch.Span{spans}}, used
+}
+
+func statusRow(label string, content ranch.Element, width int, info HeaderInfo, onToggleHelp func()) ranch.Element {
 	rightText := "? shortcuts"
 	innerWidth := max(width-2, 1)
 	modeWidth := ranch.StringWidth(label) + footerPaddingX*2
-	avail := max(innerWidth-modeWidth-1-len(rightText), 1)
+	remaining := max(innerWidth-modeWidth-1-len(rightText)-2, 0)
+	infoView, infoWidth := statusInfo(info, max(remaining-30, 0))
+	avail := max(remaining-infoWidth, 1)
+	children := []ranch.Element{
+		ranch.Spans{
+			Lines: [][]ranch.Span{{{
+				Text:  "◖",
+				Style: ranch.TextStyle{Color: ranch.ColorHex(chipBackground)},
+			}, {
+				Text:  " " + label + " ",
+				Style: ranch.TextStyle{Bold: true, Color: ranch.ColorHex(modeColor), Background: ranch.ColorHex(chipBackground)},
+			}, {
+				Text:  "◗",
+				Style: ranch.TextStyle{Color: ranch.ColorHex(chipBackground)},
+			}}},
+		},
+		ranch.Box{
+			Style:    ranch.BoxStyle{Width: avail},
+			Children: []ranch.Element{content},
+		},
+	}
+	rightChildren := make([]ranch.Element, 0, 2)
+	if infoView != nil {
+		rightChildren = append(rightChildren, infoView)
+	}
+	rightChildren = append(rightChildren, ranch.Text{
+		Style:   ranch.TextStyle{Color: ranch.ColorHex(hintColor)},
+		Child:   rightText,
+		OnClick: onToggleHelp,
+	})
+	children = append(children, ranch.Box{
+		Style:    ranch.BoxStyle{Flex: ranch.StyleFlexRow, Gap: 2},
+		Children: rightChildren,
+	})
 	return ranch.Box{
 		Style: ranch.BoxStyle{
 			Flex:  ranch.StyleFlexRow,
 			Width: innerWidth,
 		},
-		Children: []ranch.Element{
-			ranch.Box{
-				Style: ranch.BoxStyle{
-					Padding:    ranch.Padding{Left: footerPaddingX, Right: footerPaddingX},
-					Background: ranch.ColorHex(chipBackground),
-				},
-				Children: []ranch.Element{
-					ranch.Text{
-						Style: ranch.TextStyle{Bold: true, Color: ranch.ColorHex(modeColor), Background: ranch.ColorHex(chipBackground)},
-						Child: label,
-					},
-				},
-			},
-			ranch.Text{
-				Style: ranch.TextStyle{Color: ranch.ColorHex(chipBackground)},
-				Child: "\ue0b0",
-			},
-			ranch.Box{
-				Style:    ranch.BoxStyle{Width: avail},
-				Children: []ranch.Element{content},
-			},
-			ranch.Text{
-				Style:   ranch.TextStyle{Color: ranch.ColorHex(hintColor)},
-				Child:   rightText,
-				OnClick: onToggleHelp,
-			},
-		},
+		Children: children,
 	}
 }

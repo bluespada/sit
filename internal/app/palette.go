@@ -51,6 +51,11 @@ var commandRegistry = []command{
 	{Name: "sidebar-wide", Action: "sidebar_grow", Desc: "widen the sidebar"},
 	{Name: "help", Action: "help", Desc: "open keybindings help"},
 	{Name: "quit", Action: "quit", Desc: "quit sit"},
+	{Name: "tab-new", Action: "tab_new", Desc: "open a project in a new tab"},
+	{Name: "tab-close", Action: "tab_close", Desc: "close the active project tab"},
+	{Name: "tab-next", Action: "tab_next", Desc: "next project tab"},
+	{Name: "tab-prev", Action: "tab_prev", Desc: "previous project tab"},
+	{Name: "settings", Action: "settings", Desc: "open the settings page"},
 }
 
 func findCommand(name string) (command, bool) {
@@ -279,8 +284,8 @@ func (a *App) cmdlineKey(key ranch.Key) bool {
 		a.cmdline.Complete()
 	case ranch.KeyEnter:
 		text := strings.TrimSpace(a.cmdline.QueryText())
-		if text == "" {
-			if sel, ok := a.cmdline.Selected(); ok {
+		if _, ok := findCommand(text); !ok || text == "" {
+			if sel, ok := a.cmdline.Selected(); ok && sel.ID != "" {
 				text = sel.ID
 			}
 		}

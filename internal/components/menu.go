@@ -76,7 +76,7 @@ func (m *Menu) Render() ranch.Element {
 			Width:      modalWidth(width),
 			Padding:    ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			Border:     ranch.BorderOutline{BorderLabel: title, Variant: ranch.BorderVariantRounded},
-			Color:      ranch.ColorCyan,
+			Color:      borderActiveColor,
 			Background: ranch.ColorHex(helpBackground),
 		},
 		Children: rows,

@@ -23,7 +23,7 @@ func (p *Prompt) Render() ranch.Element {
 			Width:      modalWidth(56),
 			Padding:    ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			Border:     ranch.BorderOutline{BorderLabel: p.Title, Variant: ranch.BorderVariantRounded},
-			Color:      ranch.ColorCyan,
+			Color:      borderActiveColor,
 			Background: ranch.ColorHex(helpBackground),
 		},
 		Children: []ranch.Element{
@@ -72,7 +72,7 @@ func (c *Confirm) Render() ranch.Element {
 			Width:      modalWidth(56),
 			Padding:    ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			Border:     ranch.BorderOutline{BorderLabel: c.Title, Variant: ranch.BorderVariantRounded},
-			Color:      ranch.ColorCyan,
+			Color:      borderActiveColor,
 			Background: ranch.ColorHex(helpBackground),
 		},
 		Children: []ranch.Element{

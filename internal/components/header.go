@@ -27,20 +27,38 @@ type HeaderInfo struct {
 	Untracked int
 }
 
+type HeaderTab struct {
+	Name   string
+	Active bool
+}
+
 type HeaderState struct {
 	Info *ranch.Store[HeaderInfo]
+	Tabs *ranch.Store[[]HeaderTab]
 }
 
 type Header struct {
-	state  HeaderState
-	layout *state.Layout
+	state    HeaderState
+	layout   *state.Layout
+	onSelect func(int)
 }
 
 func NewHeader(layout *state.Layout) *Header {
 	return &Header{
 		layout: layout,
-		state:  HeaderState{Info: ranch.NewStore(HeaderInfo{RepoName: "sit"})},
+		state: HeaderState{
+			Info: ranch.NewStore(HeaderInfo{RepoName: "sit"}),
+			Tabs: ranch.NewStore([]HeaderTab(nil)),
+		},
 	}
+}
+
+func (h *Header) SetTabs(tabs []HeaderTab) {
+	h.state.Tabs.Set(tabs)
+}
+
+func (h *Header) SetOnSelect(onSelect func(int)) {
+	h.onSelect = onSelect
 }
 
 func (h *Header) Set(info HeaderInfo) {
@@ -53,9 +71,69 @@ func (h *Header) Set(info HeaderInfo) {
 func (h *Header) Info() HeaderInfo { return h.state.Info.Get() }
 
 func (h *Header) Render() ranch.Element {
-	info := h.state.Info.Use()
 	width := h.layout.Width.Use()
-	return headerView(info, width)
+	info := h.state.Info.Use()
+	tabs := h.state.Tabs.Use()
+	if len(tabs) == 0 {
+		tabs = []HeaderTab{{Name: nameOr(info.RepoName), Active: true}}
+	}
+	strip := ranch.ColorHex(headerBackground)
+	children := make([]ranch.Element, 0, len(tabs)*2+1)
+	spacer := ranch.Box{Style: ranch.BoxStyle{Width: 1, Background: strip}}
+	children = append(children, spacer)
+	for i, tab := range tabs {
+		if i > 0 {
+			children = append(children, spacer)
+		}
+		var element ranch.Element = tabPill(tab)
+		if h.onSelect != nil {
+			index := i
+			element = ranch.PointerRegion{Child: element, OnClick: func() { h.onSelect(index) }}
+		}
+		children = append(children, element)
+	}
+	return ranch.Box{
+		Style: ranch.BoxStyle{
+			Flex:       ranch.StyleFlexCol,
+			Width:      width,
+			Height:     headerHeight,
+			Background: strip,
+		},
+		Children: []ranch.Element{
+			ranch.Box{
+				Style: ranch.BoxStyle{
+					Flex:       ranch.StyleFlexRow,
+					Width:      width,
+					Height:     1,
+					Background: strip,
+				},
+				Children: children,
+			},
+			ranch.Text{Style: ranch.TextStyle{Background: strip}, Child: ""},
+		},
+	}
+}
+
+func tabPill(tab HeaderTab) ranch.Element {
+	strip := ranch.ColorHex(headerBackground)
+	caps := borderColor
+	body := ranch.TextStyle{Bold: true, Color: ranch.ColorHex(headerDim), Background: strip}
+	if tab.Active {
+		caps = borderActiveColor
+		body = ranch.TextStyle{Bold: true, Color: ranch.ColorHex(footerBackground), Background: borderActiveColor}
+	}
+	return ranch.Spans{Lines: [][]ranch.Span{{
+		{Text: "◖", Style: ranch.TextStyle{Color: caps, Background: strip}},
+		{Text: " " + tab.Name + " ", Style: body},
+		{Text: "◗", Style: ranch.TextStyle{Color: caps, Background: strip}},
+	}}}
+}
+
+func nameOr(name string) string {
+	if name == "" {
+		return "sit"
+	}
+	return name
 }
 
 func branchLabel(info HeaderInfo) string {
@@ -72,85 +150,34 @@ func branchLabel(info HeaderInfo) string {
 func changeCounts(info HeaderInfo) string {
 	parts := make([]string, 0, 3)
 	if info.Staged > 0 {
-		parts = append(parts, fmt.Sprintf("%d staged", info.Staged))
+		parts = append(parts, fmt.Sprintf("●%d", info.Staged))
 	}
 	if info.Unstaged > 0 {
-		parts = append(parts, fmt.Sprintf("%d unstaged", info.Unstaged))
+		parts = append(parts, fmt.Sprintf("○%d", info.Unstaged))
 	}
 	if info.Untracked > 0 {
-		parts = append(parts, fmt.Sprintf("%d untracked", info.Untracked))
+		parts = append(parts, fmt.Sprintf("?%d", info.Untracked))
 	}
-	return strings.Join(parts, " · ")
-}
-
-func headerView(info HeaderInfo, width int) ranch.Element {
-	name := info.RepoName
-	if name == "" {
-		name = "sit"
-	}
-	branch := branchLabel(info)
-	children := []ranch.Element{
-		ranch.Text{
-			Style: clipped(ranch.TextStyle{Bold: true, Color: ranch.ColorHex("#7AA2F7")}),
-			Child: "sit",
-		},
-	}
-	if width >= 80 && name != "" && name != "sit" {
-		children = append(children, ranch.Text{
-			Style: clipped(ranch.TextStyle{Color: ranch.ColorHex(headerDim)}),
-			Child: name,
-		})
-	}
-	children = append(children, ranch.Text{
-		Style: clipped(ranch.TextStyle{Bold: true, Color: ranch.ColorCyan, Background: ranch.ColorHex(branchPillBg)}),
-		Child: " " + branch + " ",
-	})
-	if info.Head != "" && !info.Unborn && width >= 70 {
-		children = append(children, ranch.Text{
-			Style: clipped(ranch.TextStyle{Color: ranch.ColorHex(headerDim)}),
-			Child: info.Head,
-		})
-	}
-	children = append(children, ranch.Text{
-		Style: clipped(ranch.TextStyle{Color: syncColor(info)}),
-		Child: syncLabel(info),
-	})
-	if counts := changeCounts(info); counts != "" && width >= 110 {
-		children = append(children, ranch.Text{
-			Style: clipped(ranch.TextStyle{Color: ranch.ColorHex(headerDim)}),
-			Child: counts,
-		})
-	}
-	return ranch.Box{
-		Style: ranch.BoxStyle{
-			Flex:       ranch.StyleFlexRow,
-			Gap:        2,
-			Width:      width,
-			Height:     1,
-			Padding:    ranch.Padding{Left: 1, Right: 1},
-			Background: ranch.ColorHex(headerBackground),
-		},
-		Children: children,
-	}
+	return strings.Join(parts, " ")
 }
 
 func syncLabel(info HeaderInfo) string {
 	switch {
 	case info.Detached:
-		return "detached · not tracking"
+		return "⎇"
 	case info.Unborn:
-		return "no commits yet"
+		return "∅"
 	case info.Upstream == "":
-		return "no upstream"
+		return "∅"
 	case info.Ahead == 0 && info.Behind == 0:
-		return "✓ synced with " + info.Upstream
+		return "✓"
 	}
 	var parts []string
 	if info.Ahead > 0 {
-		parts = append(parts, fmt.Sprintf("↑%d to push", info.Ahead))
+		parts = append(parts, fmt.Sprintf("↑%d", info.Ahead))
 	}
 	if info.Behind > 0 {
-		parts = append(parts, fmt.Sprintf("↓%d to pull", info.Behind))
+		parts = append(parts, fmt.Sprintf("↓%d", info.Behind))
 	}
 	return strings.Join(parts, " ")
 }

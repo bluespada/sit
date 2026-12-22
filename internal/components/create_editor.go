@@ -151,9 +151,9 @@ func (c *CreateEditor) Render() ranch.Element {
 	errText := c.Error.Use()
 	fieldWidth := max(modalWidth(64)-6, 10)
 	field := func(label string, focused bool, input ranch.Element) ranch.Element {
-		color := ranch.ColorBrightBlack
+		color := borderColor
 		if focused {
-			color = ranch.ColorCyan
+			color = borderActiveColor
 		}
 		return ranch.Box{
 			Style: ranch.BoxStyle{
@@ -252,7 +252,7 @@ func (c *CreateEditor) Render() ranch.Element {
 			Width:      modalWidth(64),
 			Padding:    ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			Border:     ranch.BorderOutline{BorderLabel: label, Variant: ranch.BorderVariantRounded},
-			Color:      ranch.ColorCyan,
+			Color:      borderActiveColor,
 			Background: ranch.ColorHex(helpBackground),
 		},
 		Children: children,

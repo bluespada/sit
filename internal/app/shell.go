@@ -24,10 +24,20 @@ func (a *App) Render() ranch.Element {
 	if a.layout.Width.Get() != width || a.layout.Height.Get() != height {
 		a.layout.Width.Set(width)
 		a.layout.Height.Set(height)
+		if !a.home.Get() && a.jobs != nil {
+			a.requestPreview(false)
+		}
+	}
+	a.renderTick.Use()
+	if a.home.Use() {
+		return a.renderHome(width, height)
+	}
+	if a.settings.Use() {
+		return a.settingsUI.Render()
 	}
 	sidebarWidth := components.SidebarWidth(width, a.layout.SidebarWidth.Use())
 	cmdActive := a.cmdline.Active.Use()
-	sugWidth := min(width, 72)
+	sugWidth := width
 	var sugBox ranch.Element
 	sugHeight := 0
 	if cmdActive {
@@ -36,7 +46,7 @@ func (a *App) Render() ranch.Element {
 			sugHeight = boxH
 		}
 	}
-	bodyH := max(height-2-sugHeight, 3)
+	bodyH := max(components.BodyHeight(height)-sugHeight, 3)
 	changes := a.files.ChangesStore().Use()
 	branches := a.branches.ItemsStore().Use()
 	commits := a.commits.ItemsStore().Use()

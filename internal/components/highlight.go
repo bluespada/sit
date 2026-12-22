@@ -48,15 +48,16 @@ const (
 )
 
 type DiffLine struct {
-	Spans []Span
-	Bg    ranch.Color
-	Path  string
-	Kind  LineKind
-	Old   int
-	New   int
-	Hunk  int
-	Src   int
-	Wrap  int
+	Spans    []Span
+	Bg       ranch.Color
+	Path     string
+	Kind     LineKind
+	Old      int
+	New      int
+	Hunk     int
+	Src      int
+	Wrap     int
+	NoGutter bool
 }
 
 func (d DiffLine) Text() string {
@@ -80,8 +81,12 @@ type Span struct {
 }
 
 func gutterDigits(lines []DiffLine) int {
-	digits := 3
+	digits := 0
 	for _, line := range lines {
+		if line.NoGutter {
+			continue
+		}
+		digits = max(digits, 3)
 		for _, n := range []int{line.Old, line.New} {
 			if d := len(strconv.Itoa(n)); n > 0 && d > digits {
 				digits = d
@@ -91,7 +96,12 @@ func gutterDigits(lines []DiffLine) int {
 	return min(digits, 5)
 }
 
-func gutterCols(digits int) int { return 2*digits + 2 }
+func gutterCols(digits int) int {
+	if digits <= 0 {
+		return 0
+	}
+	return 2*digits + 2
+}
 
 func diffRows(lines []DiffLine, width, cursor int, picked map[int]bool) []ranch.Element {
 	digits := gutterDigits(lines)
@@ -480,7 +490,7 @@ func wrapLine(line DiffLine, width int) []DiffLine {
 }
 
 func cellsToLine(cells []styledRune, line DiffLine, wrap int) DiffLine {
-	out := DiffLine{Bg: line.Bg, Path: line.Path, Kind: line.Kind, Old: line.Old, New: line.New, Hunk: line.Hunk, Src: line.Src, Wrap: wrap}
+	out := DiffLine{Bg: line.Bg, Path: line.Path, Kind: line.Kind, Old: line.Old, New: line.New, Hunk: line.Hunk, Src: line.Src, Wrap: wrap, NoGutter: line.NoGutter}
 	for _, cell := range cells {
 		if n := len(out.Spans); n > 0 && out.Spans[n-1].Style == cell.st {
 			out.Spans[n-1].Text += string(cell.r)

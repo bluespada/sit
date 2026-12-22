@@ -302,6 +302,44 @@ func (r *Runner) BranchLog(name string) (string, error) {
 	return r.run("log", "--no-color", "--oneline", "-n", strconv.Itoa(branchLogLimit), name)
 }
 
+type LogEntry struct {
+	Hash    string
+	Parents []string
+	Refs    string
+	Author  string
+	Date    string
+	Subject string
+}
+
+func (r *Runner) BranchLogEntries(name string) ([]LogEntry, error) {
+	out, err := r.run("log", "--format=%H%x1f%P%x1f%D%x1f%an%x1f%ad%x1f%s", "--date=format:%Y-%m-%d %H:%M", "-n", strconv.Itoa(branchLogLimit), name)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]LogEntry, 0, 32)
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.Split(line, "\x1f")
+		if len(parts) < 6 {
+			continue
+		}
+		entry := LogEntry{
+			Hash:    parts[0],
+			Refs:    parts[2],
+			Author:  parts[3],
+			Date:    parts[4],
+			Subject: parts[5],
+		}
+		if fields := strings.Fields(parts[1]); len(fields) > 0 {
+			entry.Parents = fields
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
 func (r *Runner) Stage(path string) error {
 	_, err := r.run("add", "--", path)
 	return err

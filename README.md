@@ -27,6 +27,11 @@ A terminal UI for reviewing, staging, and committing git changes, built with
 - Command line (`:`), go-to (`ctrl+p`), command palette (`ctrl+shift+p`);
   theme and keybindings in `.git/sit.json`; fsnotify watching; background
   startup with git timeouts and disabled prompts.
+- Project tabs on the top bar: one pill per repository (`ctrl+t` opens a
+  project path, `H`/`L` switch, `ctrl+w` closes, `sit path...` opens several).
+  Launching outside a repository opens the project home with recent projects
+  from `$XDG_STATE_HOME/sit/projects.json` (`o` open path, `n` init here,
+  `d` forget).
 
 ## Build and run
 
@@ -68,8 +73,10 @@ and it times out after 800 ms. Every chord has a single-key alias.
 
 Panel-specific keys only act while their panel has focus. Global keys:
 switching panels, `r` refresh, `R` review mode, `J`/`K` preview scroll, `[`/`]`,
-`z`, `?`, `:` command line, `ctrl+p`, `ctrl+shift+p`, and the repository keys
-`f`, `p`, `P`, `s`, `m`, `u`, `Z`. `a` is contextual: stage all in Files,
+`z`, `?`, `:` command line, `ctrl+p`, `ctrl+shift+p`, `ctrl+,` settings,
+`ctrl+t` open project,
+`ctrl+w` close project tab, `H`/`L` previous/next project, and the repository
+keys `f`, `p`, `P`, `s`, `m`, `u`, `Z`. `a` is contextual: stage all in Files,
 create in Branches, new branch at the selected commit in Commits.
 
 - `ctrl+s c r`: review mode (alias `R`)
@@ -242,6 +249,7 @@ ranked by a BM25 index (`internal/util/bm25`).
 ```json
 {
   "leader": "ctrl+s",
+  "colorscheme": "tokyo-night",
   "graph": "auto",
   "worktree_dir": ".worktree",
   "theme": {
@@ -259,6 +267,13 @@ ranked by a BM25 index (`internal/util/bm25`).
 `graph` selects the commit graph glyphs: `auto` (default, branch-drawing on
 kitty/ghostty), `branch` (force connected branch-drawing glyphs), or `box`
 (force the plain `○ ◎ │ ─` symbols).
+
+`colorscheme` applies a `ranch-ui-kit` theme palette (the active theme is
+registered with the kit provider). Built-in names: `default`, `tokyo-night`,
+`catppuccin-mocha`, `catppuccin-latte`, `dracula`, `nord`, `gruvbox-dark`,
+`kanagawa`, `one-dark`, `graphite`, `aurora`, `bluloco-dark`, `brogrammer`,
+`rose-pine`, `rose-pine-moon`. Unknown names are ignored and the built-in
+colors stay. Theme overrides in `theme` still win over the scheme.
 
 `worktree_dir` is the directory new worktrees are placed under, relative to the
 repository root (default `.worktree`).

@@ -130,9 +130,9 @@ func (p *Palette) Render() ranch.Element {
 		}
 		list = ranch.ScrollView{
 			Style: ranch.ScrollStyle{
-				Height:    p.rows(),
-				ScrollBar: ranch.ScrollBarThin,
-				HideAfter: scrollBarIdle,
+				Height:          p.rows(),
+				ScrollBarCustom: thinScrollBar(),
+				HideAfter:       scrollBarIdle,
 			},
 			Offset: p.state.Scroll,
 			Child: ranch.Box{
@@ -147,7 +147,7 @@ func (p *Palette) Render() ranch.Element {
 			Width:      modalWidth(72),
 			Padding:    ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			Border:     ranch.BorderOutline{BorderLabel: p.Title, Variant: ranch.BorderVariantRounded},
-			Color:      ranch.ColorCyan,
+			Color:      borderActiveColor,
 			Background: ranch.ColorHex(helpBackground),
 		},
 		Children: []ranch.Element{

@@ -137,24 +137,23 @@ func (v *BranchView) Render() ranch.Element {
 			Child: " filter: " + filter,
 		}
 	}
-	return ranch.Box{
+	box := ranch.Box{
 		Style: ranch.BoxStyle{
 			Flex:   ranch.StyleFlexCol,
 			Width:  width,
 			Height: bodyH,
 			Border: ranch.BorderOutline{
-				BorderLabel: fmt.Sprintf("Branches · %d", len(items)),
-				Variant:     ranch.BorderVariantRounded,
+				Variant: ranch.BorderVariantRounded,
 			},
-			Color: ranch.ColorCyan,
+			Color: borderActiveColor,
 		},
 		Children: []ranch.Element{
 			filterLine,
 			ranch.ListView{
 				Style: ranch.ScrollStyle{
-					Height:    max(bodyH-3, 1),
-					ScrollBar: ranch.ScrollBarThin,
-					HideAfter: scrollBarIdle,
+					Height:          max(bodyH-3, 1),
+					ScrollBarCustom: thinScrollBar(),
+					HideAfter:       scrollBarIdle,
 				},
 				Count:     count,
 				RowHeight: 1,
@@ -163,6 +162,7 @@ func (v *BranchView) Render() ranch.Element {
 			},
 		},
 	}
+	return titledBox(fmt.Sprintf("Branches · %d", len(items)), borderActiveColor, box)
 }
 
 func branchViewRow(index int, selected bool, branch Branch, onSelect func(int)) ranch.Element {
