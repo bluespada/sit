@@ -77,7 +77,7 @@ func (h *Header) Render() ranch.Element {
 	if len(tabs) == 0 {
 		tabs = []HeaderTab{{Name: nameOr(info.RepoName), Active: true}}
 	}
-	strip := ranch.ColorHex(headerBackground)
+	strip := ranch.ColorDefault
 	children := make([]ranch.Element, 0, len(tabs)*2+1)
 	spacer := ranch.Box{Style: ranch.BoxStyle{Width: 1, Background: strip}}
 	children = append(children, spacer)
@@ -115,17 +115,18 @@ func (h *Header) Render() ranch.Element {
 }
 
 func tabPill(tab HeaderTab) ranch.Element {
-	strip := ranch.ColorHex(headerBackground)
-	caps := borderColor
-	body := ranch.TextStyle{Bold: true, Color: ranch.ColorHex(headerDim), Background: strip}
+	background := ranch.ColorHex(chipBackground)
+	caps := background
+	body := ranch.TextStyle{Bold: true, Color: ranch.ColorHex(headerDim), Background: background}
 	if tab.Active {
-		caps = borderActiveColor
-		body = ranch.TextStyle{Bold: true, Color: ranch.ColorHex(footerBackground), Background: borderActiveColor}
+		background = borderActiveColor
+		caps = background
+		body = ranch.TextStyle{Bold: true, Color: ranch.ColorHex(footerBackground), Background: background}
 	}
 	return ranch.Spans{Lines: [][]ranch.Span{{
-		{Text: "◖", Style: ranch.TextStyle{Color: caps, Background: strip}},
+		{Text: "◖", Style: ranch.TextStyle{Color: caps}},
 		{Text: " " + tab.Name + " ", Style: body},
-		{Text: "◗", Style: ranch.TextStyle{Color: caps, Background: strip}},
+		{Text: "◗", Style: ranch.TextStyle{Color: caps}},
 	}}}
 }
 

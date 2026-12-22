@@ -112,7 +112,7 @@ func (s *Settings) Render() ranch.Element {
 			Padding:    ranch.Padding{Top: 1, Left: 2, Right: 2},
 			Border:     ranch.BorderOutline{Variant: ranch.BorderVariantRounded},
 			Color:      borderActiveColor,
-			Background: ranch.ColorHex(helpBackground),
+			Background: popupBackground(),
 		},
 		Children: []ranch.Element{
 			ranch.ScrollView{

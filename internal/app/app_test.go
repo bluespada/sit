@@ -3019,6 +3019,16 @@ func TestBranchMenuShouldRemoveWorktree(t *testing.T) {
 	}
 }
 
+func TestConfigCommandShouldOpenSettings(t *testing.T) {
+	app := mustNewApp(t, newFakeRepo())
+
+	app.runCommandLine("config")
+
+	if !app.settings.Get() {
+		t.Fatal(":config should open settings")
+	}
+}
+
 func TestSettingsShouldOpenMoveAndClose(t *testing.T) {
 	app := mustNewApp(t, newFakeRepo())
 

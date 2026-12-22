@@ -55,7 +55,8 @@ var commandRegistry = []command{
 	{Name: "tab-close", Action: "tab_close", Desc: "close the active project tab"},
 	{Name: "tab-next", Action: "tab_next", Desc: "next project tab"},
 	{Name: "tab-prev", Action: "tab_prev", Desc: "previous project tab"},
-	{Name: "settings", Action: "settings", Desc: "open the settings page"},
+	{Name: "settings", Aliases: []string{"config"}, Action: "settings", Desc: "open the settings page"},
+	{Name: "projects", Aliases: []string{"project", "ps"}, Action: "projects", Desc: "open the project selector"},
 }
 
 func findCommand(name string) (command, bool) {
@@ -500,6 +501,10 @@ func (a *App) paletteSelected(id string) {
 		}
 	case strings.HasPrefix(id, "line:"):
 		a.runCommandLine(strings.TrimPrefix(id, "line:"))
+	case strings.HasPrefix(id, "project:"):
+		if err := a.openProject(strings.TrimPrefix(id, "project:")); err != nil {
+			a.footer.SetNotice("project: "+err.Error(), true)
+		}
 	}
 }
 

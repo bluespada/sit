@@ -135,7 +135,7 @@ func (r *Resolver) Render() ranch.Element {
 			Padding:    ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			Border:     ranch.BorderOutline{BorderLabel: title, Variant: ranch.BorderVariantRounded},
 			Color:      borderActiveColor,
-			Background: ranch.ColorHex(helpBackground),
+			Background: popupBackground(),
 		},
 		Children: rows,
 	}

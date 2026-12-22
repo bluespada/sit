@@ -215,6 +215,32 @@ func (a *App) closeTab() {
 	a.loadProject(runner, target.Name)
 }
 
+func (a *App) openProjectSelector() {
+	items := func(query string) []components.PaletteItem {
+		out := make([]components.PaletteItem, 0, 8)
+		trimmed := strings.ToLower(strings.TrimSpace(query))
+		for _, entry := range a.history.List() {
+			if trimmed != "" && !strings.Contains(strings.ToLower(entry.Path), trimmed) {
+				continue
+			}
+			out = append(out, components.PaletteItem{ID: "project:" + entry.Path, Title: entry.Path, Hint: "recent project"})
+		}
+		out = append(out, components.PaletteItem{ID: "cmd:tab-new", Title: "open path…", Hint: "open a project by path"})
+		return out
+	}
+	palette := components.NewPalette("Projects", "select a recent project", "", items)
+	ranch.ShowModal(ranch.Modal{
+		Content: palette,
+		OnClose: func(result any) {
+			id, ok := result.(string)
+			if !ok {
+				return
+			}
+			a.paletteSelected(id)
+		},
+	})
+}
+
 func (a *App) openProjectPrompt() {
 	a.prompt("Open project", "", func(value string) {
 		if err := a.openProject(value); err != nil {

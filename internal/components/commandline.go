@@ -86,7 +86,7 @@ func (c *CommandLine) Render(width int) ranch.Element {
 			Flex:       ranch.StyleFlexRow,
 			Width:      width,
 			Height:     1,
-			Background: ranch.ColorHex(helpBackground),
+			Background: popupBackground(),
 		},
 		Children: []ranch.Element{
 			ranch.Text{
@@ -131,7 +131,7 @@ func (c *CommandLine) Suggestions(width, maxRows int) (ranch.Element, int, bool)
 			Width:      width,
 			Border:     ranch.BorderOutline{Variant: ranch.BorderVariantRounded},
 			Color:      borderActiveColor,
-			Background: ranch.ColorHex(helpBackground),
+			Background: popupBackground(),
 		},
 		Children: rows,
 	}, visible + 2, true

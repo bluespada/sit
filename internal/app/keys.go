@@ -551,6 +551,8 @@ func (a *App) runAction(action string) bool {
 		a.cycleTab(1)
 	case "settings":
 		a.openSettings()
+	case "projects":
+		a.openProjectSelector()
 	default:
 		return false
 	}

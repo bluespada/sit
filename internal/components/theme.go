@@ -2,6 +2,9 @@ package components
 
 import (
 	"fmt"
+	"os"
+	"strconv"
+	"strings"
 
 	"github.com/bluespada/ranch"
 	uikit "github.com/bluespada/ranch-ui-kit"
@@ -54,7 +57,30 @@ func ResetTheme() {
 	chipBackground = "#3b4252"
 	modeColor = "#f38ba8"
 	headerBackground = "#1F2233"
-	helpBackground = "#1F2233"
+	helpBackground = ""
+}
+
+func popupBackground() ranch.Color {
+	if color := ranch.ColorHex(helpBackground); color != ranch.ColorDefault {
+		return color
+	}
+	if color, ok := terminalBackgroundColor(); ok {
+		return color
+	}
+	return ranch.Palette(236)
+}
+
+func terminalBackgroundColor() (ranch.Color, bool) {
+	value := strings.TrimSpace(os.Getenv("COLORFGBG"))
+	if value == "" {
+		return ranch.ColorDefault, false
+	}
+	parts := strings.Split(value, ";")
+	index, err := strconv.Atoi(strings.TrimSpace(parts[len(parts)-1]))
+	if err != nil || index < 0 || index > 15 {
+		return ranch.ColorDefault, false
+	}
+	return ranch.Palette(uint8(index)), true
 }
 
 func SchemeNames() []string {

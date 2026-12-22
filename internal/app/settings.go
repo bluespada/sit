@@ -50,7 +50,7 @@ func (a *App) applyScheme(name string) {
 	components.ApplyTheme(a.cfg.Theme)
 	a.colorscheme = name
 	a.cfg.Colorscheme = name
-	if err := config.Save(a.gitDir, a.cfg); err != nil {
+	if err := config.SaveGlobal(a.cfg); err != nil {
 		a.footer.SetNotice("config: "+err.Error(), true)
 	}
 	a.settingsUI.SetData(components.SchemeNames(), name, a.settingsSummary())

@@ -10,10 +10,18 @@ A terminal UI for reviewing, staging, and committing git changes, built with
 - Commit log lane graph (`○` commit, `◎` merge, parent-topology lanes, branch
   drawing glyphs on kitty/ghostty, colors per lane; pushed hashes green,
   unpushed yellow).
-- Header (branch, HEAD hash, ahead/behind, change counts), status bar
-  (panel/mode chip, keymap hints, notices), resizable sidebar file tree with
-  branches and recent commits below; collapses under 80 columns, `z` expands
-  the focused panel.
+- Project tabs on the top bar as filled pills (one per repository; active pill
+  in the accent color), the status bar shows a mode pill, key hints, and the
+  repository status (branch pill, HEAD hash, sync state, change counts), and a
+  resizable sidebar holds the file tree with branches and recent commits below;
+  collapses under 80 columns, `z` expands the focused panel.
+- Settings page (`ctrl+,`, `:settings`, `:config`) listing the `ranch-ui-kit`
+  colorschemes with live apply and a config summary; colorschemes and custom
+  theme/key overrides are read from the global config and merged with
+  `.git/sit.json`.
+- Project home when launched outside a repository, backed by recent-project
+  history (`internal/projects`, stored under the state dir), plus a
+  `:projects` selector inside the app.
 - Diff preview with line-number gutter, Chroma highlighting, word wrap, wrap
   markers, `+n −n` stats, and image preview.
 - Review comments boxed around their anchored lines (`┌ ├ └ │`, header, body,
@@ -24,14 +32,18 @@ A terminal UI for reviewing, staging, and committing git changes, built with
 - Branch and worktree management (default `.worktree`), fetch/pull/push.
 - Review mode with threads, severity, status, a blocker gate, clipboard
   export, and a shared `.git/review.sit` file.
+- Branch log preview: graph lanes, ref pills, subject, author, date, and hash
+  in aligned columns (truncated with `…` to fit), using the same graph glyphs
+  as the Commits panel.
 - Command line (`:`), go-to (`ctrl+p`), command palette (`ctrl+shift+p`);
-  theme and keybindings in `.git/sit.json`; fsnotify watching; background
-  startup with git timeouts and disabled prompts.
+  theme and keybindings in the global config merged with `.git/sit.json`;
+  fsnotify watching; background startup with git timeouts and disabled prompts.
 - Project tabs on the top bar: one pill per repository (`ctrl+t` opens a
-  project path, `H`/`L` switch, `ctrl+w` closes, `sit path...` opens several).
+  project path, `H`/`L` switch, `ctrl+w` closes, `sit path...` opens several,
+  `:projects` opens the recent-project selector).
   Launching outside a repository opens the project home with recent projects
-  from `$XDG_STATE_HOME/sit/projects.json` (`o` open path, `n` init here,
-  `d` forget).
+  (`o` open path, `n` init here, `d` forget). Config/state dirs resolve per OS
+  (`internal/util/resolver`).
 
 ## Build and run
 
@@ -236,6 +248,9 @@ ranked by a BM25 index (`internal/util/bm25`).
   with `--force-with-lease`.
 - `:pull [--rebase]` (alias `:gpull`): pull; `--rebase` runs `git pull --rebase`.
 - `:fetch` (alias `:gfetch`): fetch from the remote.
+- `:settings` (alias `:config`): open the settings page.
+- `:projects` (aliases `:project`, `:ps`): open the project selector.
+- `:tab-new`, `:tab-close`, `:tab-next`, `:tab-prev`: manage project tabs.
 - Every keymap action has a command name: `:commit`, `:amend`, `:stage`,
   `:discard`, `:branch`, `:create`, `:stash`, `:conflicts`, `:undo`, `:redo`,
   `:refresh`, `:filter`, `:line`, `:review-file`, `:reset-review`, `:expand`,
@@ -244,7 +259,11 @@ ranked by a BM25 index (`internal/util/bm25`).
 
 ## Config
 
-`.git/sit.json` is read at startup when present:
+Config is read from the global `~/.config/sit/config.json` (`$XDG_CONFIG_HOME/sit`,
+`~/Library/Application Support/sit` on macOS, `%AppData%\sit` on Windows, or
+`$SIT_CONFIG_DIR`), then `.git/sit.json` is merged on top: scalars from the repo
+replace the global value, `theme` and `keys` merge per key. The settings page
+(`ctrl+,`, `:settings`, `:config`) writes the colorscheme to the global file.
 
 ```json
 {
@@ -285,7 +304,9 @@ whitespace-separated keys, each a rune or a name, optionally prefixed with
 
 Theme keys: `default_fg`, `header_dim`, `hunk`, `hash`, `added`, `removed`,
 `added_bg`, `removed_bg`, `cursor_bg`, `picked_bg`, `selected_bg`,
-`marked_bg`, `footer_bg`, `hint`, `header_bg`, `help_bg`.
+`marked_bg`, `footer_bg`, `hint`, `chip_bg`, `mode`, `header_bg`, `help_bg`,
+`border`, `border_active`. `help_bg` empty falls back to the terminal's
+background (`COLORFGBG`) or a 256-color default.
 
 Key overrides replace an action's default keys. Actions: `down`, `up`, `top`,
 `bottom`, `panel_next`, `panel_prev`, `focus_files`, `focus_branches`,
@@ -295,7 +316,8 @@ Key overrides replace an action's default keys. Actions: `down`, `up`, `top`,
 `amend`, `undo`, `redo`, `conflicts`, `filter`, `quick_open`,
 `command_palette`, `command_line`, `sidebar_shrink`, `sidebar_grow`,
 `expand_panel`, `help`, `preview_down`, `preview_up`, `range_down`,
-`range_up`. Key specs use a single rune or a name (`enter`, `esc`, `tab`,
+`range_up`, `tab_new`, `tab_close`, `tab_prev`, `tab_next`, `settings`,
+`projects`. Key specs use a single rune or a name (`enter`, `esc`, `tab`,
 `space`, `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdown`,
 `backspace`, `delete`), optionally prefixed with `shift+`, `ctrl+`, or `alt+`.
 
@@ -366,20 +388,25 @@ Package layout:
 - `cmd/`: entry point.
 - `internal/cli/`: flags, pprof server, startup (stdlib only).
 - `internal/app/`: shell, keymap (`keys.go`), git actions, review mode,
-  command registry and palettes (`palette.go`), branch view (`branchview.go`).
+  command registry and palettes (`palette.go`), branch view (`branchview.go`),
+  project tabs/home (`projects.go`), settings page (`settings.go`).
   `NewAsync` and `Start` defer repository loading until after the first frame.
-- `internal/components/`: ranch components for panels, preview, footer, header,
-  help, editors, palette, command line, theme.
+- `internal/components/`: ranch components for panels, preview, footer, header
+  tab pills, help, editors, palette, command line, settings, branch log,
+  theme.
 - `internal/state/`: shared `ranch.Store` state for layout/focus, changes,
   preview lines, cursor, comments.
 - `internal/review/`: `.git/review.sit` model and formatting.
-- `internal/config/`: `.git/sit.json`.
+- `internal/config/`: global + repo config merge.
+- `internal/projects/`: recent-project history.
 - `internal/util/git/`: git runner with timeouts and prompt suppression.
+- `internal/util/resolver/`: cross-platform config/state directory resolution.
 - `internal/util/watch/`: fsnotify repository watcher.
 - `internal/util/bm25/`: BM25 ranking index for the palettes.
 - `internal/rentest/`: frame-settling wrapper for the ranch test harness.
 
 Runtime dependencies: `github.com/bluespada/ranch`,
+`github.com/bluespada/ranch-ui-kit` for themes and the provider,
 `github.com/alecthomas/chroma/v2` for syntax highlighting, and
 `github.com/fsnotify/fsnotify` for repository watching.
 
