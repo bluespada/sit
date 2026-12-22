@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/alecthomas/chroma/v2 v2.27.0
 	github.com/bluespada/ranch v0.0.10
-	github.com/bluespada/ranch-ui-kit v0.0.0-20261221194226-4bca8fb7cf98
+	github.com/bluespada/ranch-ui-kit v0.0.0-20261222091328-c829a67f0f48
 	github.com/fsnotify/fsnotify v1.10.1
 )
 
